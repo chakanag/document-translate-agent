@@ -1,4 +1,5 @@
 import concurrent.futures
+import hashlib
 import html
 import json
 import logging
@@ -39,23 +40,83 @@ def _markup_rule(texts: Iterable[str]) -> str:
     return MARKUP_RULE if any(has_markup(t) for t in texts) else ""
 
 
-def _numbered_prompt(texts: List[str]) -> str:
-    """[N] 마커 형식의 배치 입력 문자열 생성."""
-    return "\n\n".join(f"[{i + 1}]\n{t}" for i, t in enumerate(texts))
+def _batch_token(texts: List[str]) -> str:
+    """본문에 없는 짧은 표시. 인용 번호 [1] 등이 블록 구분자로 읽히지 않게 한다."""
+    joined = "\n".join(texts)
+    haystack = joined.lower()
+    salt = 0
+    while True:
+        digest = hashlib.sha256(f"{salt}\n{joined}".encode("utf-8", "surrogatepass")).hexdigest()
+        token = f"b{digest[:6]}"
+        if token not in haystack:
+            return token
+        salt += 1
 
 
-def _parse_numbered_blocks(raw: str) -> Dict[int, str]:
-    """[N] 마커 형식의 응답을 파싱해 {1-indexed: translated_text} dict 반환."""
-    parts = re.split(r"\[(\d+)\]", raw)
+def _batch_prompt(texts: List[str], source_language: str, target_language: str, token: str) -> str:
+    """[[token-N]] 마커로 여러 블록을 묶은 번역 요청 문자열 생성."""
+    blocks = "\n\n".join(f"[[{token}-{i + 1}]]\n{t}" for i, t in enumerate(texts))
+    return (
+        f"Translate each block from {source_language} to {target_language}. "
+        f"There are {len(texts)} blocks. Each one starts with a marker line such as [[{token}-1]]. "
+        "Copy every marker line exactly as-is, once, in the same order, before its translation. "
+        "Other bracketed numbers such as [1] are citations in the document, not markers: "
+        "keep them where they belong in the sentence. "
+        "Output ONLY the markers and the translated blocks.\n\n"
+        + blocks
+    )
+
+
+def _parse_batch(raw: str, token: str, count: int) -> Dict[int, str]:
+    """응답에서 믿을 수 있는 블록만 {1-indexed: 번역문}으로 반환.
+
+    비었거나 두 번 나온 번호는 뺀다. 빠진 번호가 있으면 그 번역문이 바로 앞 블록에
+    붙어 있을 수 있으므로, 번호가 이어지지 않는 자리의 앞 블록도 뺀다.
+    """
+    parts = re.split(rf"\[*[ \t]*{token}[ \t]*-[ \t]*(\d+)[ \t]*\]*", raw, flags=re.IGNORECASE)
+    numbers = [int(n) for n in parts[1::2]]
+    blocks = [text.strip() for text in parts[2::2]]
+    complete = set(range(1, count + 1)) <= set(numbers)
     result: Dict[int, str] = {}
-    for idx in range(1, len(parts), 2):
-        try:
-            num  = int(parts[idx])
-            text = parts[idx + 1].strip() if idx + 1 < len(parts) else ""
-            result[num] = text
-        except (ValueError, IndexError):
+    for number, following, text in zip(numbers, numbers[1:] + [count + 1], blocks):
+        if not 1 <= number <= count or not text or numbers.count(number) > 1:
             continue
+        if not complete and following != number + 1:
+            continue
+        result[number] = text
     return result
+
+
+def _finish_batch(
+    provider: "TranslationProvider",
+    raw: str,
+    token: str,
+    texts: List[str],
+    source_language: str,
+    target_language: str,
+) -> List[str]:
+    """배치 응답을 원래 순서로 맞추고, 확실하지 않은 블록은 하나씩 다시 번역한다."""
+    parsed = _parse_batch(raw, token, len(texts))
+    if len(parsed) < len(texts):
+        logger.warning(
+            "[translate_batch] 응답에서 %d/%d개 블록을 확인하지 못해 개별 재번역 (provider=%s)",
+            len(texts) - len(parsed), len(texts), type(provider).__name__,
+        )
+    results = []
+    for i, text in enumerate(texts):
+        translated = parsed.get(i + 1)
+        if translated is None:
+            try:
+                translated = provider.translate(text, source_language, target_language)
+            except Exception as exc:
+                # 원문이 남은 블록은 qa_warnings가 사용자에게 알린다.
+                logger.error(
+                    "[translate_batch] 개별 재번역 실패, 원문 유지 (provider=%s): %s",
+                    type(provider).__name__, exc,
+                )
+                translated = text
+        results.append(translated)
+    return results
 
 
 def _build_batches(
@@ -164,23 +225,10 @@ class OpenAITranslationProvider(TranslationProvider):
             "You are a professional document translator. Preserve numbers, placeholders, "
             "line breaks, table cell meaning, and proper nouns."
         ) + _markup_rule(texts)
-        user = (
-            f"Translate each numbered block from {source_language} to {target_language}. "
-            "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
-            + _numbered_prompt(texts)
-        )
+        token = _batch_token(texts)
+        user = _batch_prompt(texts, source_language, target_language, token)
         raw = self._call(system, user, max_tokens=8192)
-        result_map = _parse_numbered_blocks(raw)
-        results = []
-        for i, text in enumerate(texts):
-            translated = result_map.get(i + 1)
-            if translated is None:
-                try:
-                    translated = self.translate(text, source_language, target_language)
-                except Exception:
-                    translated = text
-            results.append(translated)
-        return results
+        return _finish_batch(self, raw, token, texts, source_language, target_language)
 
 
 # ── Gemini ────────────────────────────────────────────────────────────
@@ -226,25 +274,14 @@ class GeminiTranslationProvider(TranslationProvider):
     def translate_batch(self, texts: List[str], source_language: str, target_language: str) -> List[str]:
         if len(texts) == 1:
             return [self.translate(texts[0], source_language, target_language)]
+        token = _batch_token(texts)
         prompt = (
             "You are a professional document translator. Preserve numbers, placeholders, "
             f"line breaks, table cell meaning, and proper nouns.{_markup_rule(texts)}\n\n"
-            f"Translate each numbered block from {source_language} to {target_language}. "
-            "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
-            + _numbered_prompt(texts)
+            + _batch_prompt(texts, source_language, target_language, token)
         )
         raw = self._call(prompt)
-        result_map = _parse_numbered_blocks(raw)
-        results = []
-        for i, text in enumerate(texts):
-            translated = result_map.get(i + 1)
-            if translated is None:
-                try:
-                    translated = self.translate(text, source_language, target_language)
-                except Exception:
-                    translated = text
-            results.append(translated)
-        return results
+        return _finish_batch(self, raw, token, texts, source_language, target_language)
 
 
 # ── Anthropic ─────────────────────────────────────────────────────────
@@ -312,23 +349,10 @@ class AnthropicTranslationProvider(TranslationProvider):
             "You are a professional document translator. Preserve numbers, placeholders, "
             "line breaks, table cell meaning, and proper nouns."
         ) + _markup_rule(texts)
-        user = (
-            f"Translate each numbered block from {source_language} to {target_language}. "
-            "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
-            + _numbered_prompt(texts)
-        )
+        token = _batch_token(texts)
+        user = _batch_prompt(texts, source_language, target_language, token)
         raw = self._call(system, user, max_tokens=8192)
-        result_map = _parse_numbered_blocks(raw)
-        results = []
-        for i, text in enumerate(texts):
-            translated = result_map.get(i + 1)
-            if translated is None:
-                try:
-                    translated = self.translate(text, source_language, target_language)
-                except Exception:
-                    translated = text
-            results.append(translated)
-        return results
+        return _finish_batch(self, raw, token, texts, source_language, target_language)
 
 
 # ── Ollama ────────────────────────────────────────────────────────────
@@ -374,13 +398,11 @@ class OllamaTranslationProvider(TranslationProvider):
     ) -> List[str]:
         if len(texts) == 1:
             return [self.translate(texts[0], source_language, target_language)]
-        numbered = _numbered_prompt(texts)
+        token = _batch_token(texts)
         prompt = (
             "You are a professional document translator. Preserve numbers, placeholders, "
             f"line breaks, table cell meaning, and proper nouns.{_markup_rule(texts)}\n\n"
-            f"Translate each numbered block from {source_language} to {target_language}. "
-            "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
-            + numbered
+            + _batch_prompt(texts, source_language, target_language, token)
         )
         body = {
             "model": self.model,
@@ -396,17 +418,7 @@ class OllamaTranslationProvider(TranslationProvider):
         )
         with urllib.request.urlopen(req, timeout=self.timeout) as response:
             raw = json.loads(response.read().decode("utf-8")).get("response", "").strip()
-        result_map = _parse_numbered_blocks(raw)
-        results = []
-        for i, text in enumerate(texts):
-            translated = result_map.get(i + 1)
-            if translated is None:
-                try:
-                    translated = self.translate(text, source_language, target_language)
-                except Exception:
-                    translated = text
-            results.append(translated)
-        return results
+        return _finish_batch(self, raw, token, texts, source_language, target_language)
 
 
 # ── DeepL ─────────────────────────────────────────────────────────────
