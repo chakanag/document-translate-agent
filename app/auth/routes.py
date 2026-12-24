@@ -104,6 +104,10 @@ class AuthRouter:
                 return self.login_begin(scope, body)
             if method == "POST" and path == "/api/auth/login/complete":
                 return self.login_complete(scope, body)
+            if method == "POST" and path == "/api/auth/passkeys/begin":
+                return self.add_passkey_begin(scope)
+            if method == "POST" and path == "/api/auth/passkeys/complete":
+                return self.add_passkey_complete(scope, body)
             if method == "POST" and path == "/api/auth/delete/begin":
                 return self.delete_begin(scope, body)
             if method == "POST" and path == "/api/auth/delete/complete":
@@ -307,6 +311,63 @@ class AuthRouter:
         status, headers, payload = _json({"user": user.to_dict()})
         headers["Set-Cookie"] = _session_cookie(session.id, secure=_is_https(scope))
         return status, headers, payload
+
+    # ── 패스키 추가 ───────────────────────────────────────────────────
+    # 로그인한 사용자가 새 기기의 패스키를 자기 계정에 더한다.
+
+    def add_passkey_begin(self, scope: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
+        user = scope.get("user")
+        if not user or not user.isActive:
+            return _json({"error": "Unauthorized"}, 401)
+        if not rate_limit.check(_get_ip(scope), "register"):
+            return _json({"error": "요청이 너무 많습니다. 잠시 후 다시 시도하세요."}, 429)
+
+        existing_ids = [base64url_to_bytes(c["id"]) for c in get_credentials_by_user(user.id)]
+        options = generate_registration_options(user.id, user.username, existing_ids)
+        create_challenge(
+            challenge=bytes_to_base64url(options.challenge),
+            user_id=user.id,
+            username=user.username,
+            challenge_type="add_passkey",
+            expires_at=_utc_after(CHALLENGE_TTL_SECONDS),
+        )
+        return _json(json.loads(webauthn.options_to_json(options)))
+
+    def add_passkey_complete(self, scope: Dict[str, Any], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+        user = scope.get("user")
+        if not user or not user.isActive:
+            return _json({"error": "Unauthorized"}, 401)
+
+        data = json.loads(body or b"{}")
+        credential = data.get("credential")
+        raw_challenge = data.get("challenge")
+        if not credential or not raw_challenge:
+            return _json({"error": "credential과 challenge가 필요합니다"}, 400)
+
+        # 다른 사용자나 다른 용도로 발급한 challenge는 받지 않는다.
+        stored = get_challenge(raw_challenge)
+        if not stored or stored["type"] != "add_passkey" or stored["user_id"] != user.id:
+            return _json({"error": "challenge가 만료되었거나 유효하지 않습니다"}, 400)
+        delete_challenge(raw_challenge)
+        if stored["expires_at"] < utc_now():
+            return _json({"error": "challenge가 만료되었습니다"}, 400)
+
+        try:
+            verification = verify_registration(base64url_to_bytes(raw_challenge), credential)
+        except Exception as exc:
+            return _json({"error": f"패스키 검증 실패: {exc}"}, 400)
+
+        cred_id = bytes_to_base64url(verification.credential_id)
+        if get_credential_by_id(cred_id):
+            return _json({"error": "이미 등록된 패스키입니다"}, 409)
+        create_credential(
+            credential_id=cred_id,
+            user_id=user.id,
+            public_key=verification.credential_public_key,
+            sign_count=verification.sign_count,
+            device_name=str(data.get("deviceName") or "").strip()[:64] or None,
+        )
+        return _json({"added": True, "passkeyCount": len(get_credentials_by_user(user.id))}, 201)
 
     # ── 회원 탈퇴 ─────────────────────────────────────────────────────
     # 로그인 세션 대신 패스키로 본인을 확인한다. 승인 대기 중이거나 정지된 계정은

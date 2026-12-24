@@ -93,3 +93,18 @@ PDF에서 원본 이미지, 차트, 테이블 선, 배경을 유지하고 텍스
 ```
 
 상세 전략은 [docs/pdf-layout-preserving-strategy.md](/Users/chakanag/DEV/00_repository/Document-translate-agent/docs/pdf-layout-preserving-strategy.md)를 참고하세요.
+
+## 모바일 앱 연결
+
+`deploy/.env`의 값으로 앱과 도메인을 연결합니다. 비워 두면 연결 파일은 404를 돌려주고 웹 로그인만 받습니다.
+
+- `APPLE_APP_IDS`: `TeamID.번들ID`. 넣으면 `/.well-known/apple-app-site-association`이 열립니다.
+- `ANDROID_PACKAGE_NAME`, `ANDROID_CERT_SHA256`: 넣으면 `/.well-known/assetlinks.json`이 열리고, 그 서명 인증서의 패스키 origin(`android:apk-key-hash:...`)도 허용합니다.
+
+로그인한 사용자는 `POST /api/auth/passkeys/begin`, `/api/auth/passkeys/complete`로 새 기기의 패스키를 추가합니다.
+
+## 작업 상태
+
+번역이 끝나면 문서를 자동으로 만들고 `completed`가 됩니다. 문서 생성만 실패하면 번역을 유지한 채 `verified`로 돌아가고 `errorMessage`에 이유가 남으므로 `POST /api/jobs/{id}/export`로 다시 만들 수 있습니다.
+
+서버가 다시 시작되면 번역 중이던 작업은 `failed`, 문서 생성 중이던 작업은 `verified`로 정리합니다. 유료 번역 비용이 또 나가지 않도록 자동으로 다시 번역하지는 않습니다.

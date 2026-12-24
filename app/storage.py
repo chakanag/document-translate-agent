@@ -211,6 +211,27 @@ def list_jobs(user_id: Optional[str] = None) -> List[TranslationJob]:
     return [row_to_job(row) for row in rows]
 
 
+def recover_interrupted_jobs() -> int:
+    """서버가 꺼지면서 멈춘 작업을 정리하고 그 수를 반환. 시작할 때 한 번 부른다.
+
+    번역은 자동으로 다시 돌리지 않는다. 유료 번역 비용이 또 나가고, 서버를 죽게 한 문서라면
+    재시작이 되풀이되기 때문이다. 문서 생성 중이던 작업은 번역이 남아 있어 다시 만들 수 있다.
+    """
+    now = utc_now()
+    with connect() as con:
+        exporting = con.execute(
+            "UPDATE translation_jobs SET status = 'verified', error_message = ?, updated_at = ? "
+            "WHERE status = 'exporting'",
+            ("서버가 다시 시작되어 문서 생성이 중단되었습니다. 문서를 다시 생성해 주세요.", now),
+        ).rowcount
+        translating = con.execute(
+            "UPDATE translation_jobs SET status = 'failed', error_message = ?, updated_at = ? "
+            "WHERE status IN ('queued', 'extracting', 'detecting_language', 'translating')",
+            ("서버가 다시 시작되어 번역이 중단되었습니다. 문서를 다시 올려 주세요.", now),
+        ).rowcount
+    return exporting + translating
+
+
 def job_files(job_id: str) -> List[Path]:
     """작업 ID로 시작하는 저장 파일 전부 (원본, 추출 블록, 내보낸 문서).
 

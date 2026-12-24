@@ -1,3 +1,4 @@
+import asyncio
 import cgi
 import json
 import logging
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 from urllib.parse import parse_qs, quote
 
+from app import app_links
 from app.admin.routes import AdminRouter
 from app.auth import rate_limit
 from app.auth.routes import AuthRouter, _parse_cookie
@@ -16,7 +18,7 @@ from app.config import BASE_DIR, DEFAULT_TARGET_LANGUAGE, MAX_UPLOAD_BYTES, ensu
 
 logger = logging.getLogger(__name__)
 from app.models import TranslationJob
-from app.services.pipeline import create_translation_job, export_translation_job, run_translation_pipeline
+from app.services.pipeline import create_translation_job, export_translation_job, translate_and_export
 from app.services.translation import available_providers
 from app.storage import (
     delete_expired_challenges,
@@ -28,6 +30,8 @@ from app.storage import (
     init_db,
     list_jobs,
     load_blocks,
+    recover_interrupted_jobs,
+    update_job,
     save_blocks,
     utc_now,
 )
@@ -95,12 +99,37 @@ class App:
                 pass
 
     async def __call__(self, scope: Dict[str, Any], receive: Callable, send: Callable) -> None:
+        if scope["type"] == "lifespan":
+            await self._lifespan(receive, send)
+            return
         if scope["type"] != "http":
             return
         body = await read_body(receive)
-        status, headers, payload = self.handle(scope, body)
+        if scope["method"] == "POST" and scope["path"].endswith("/export"):
+            # 문서 생성은 오래 걸리므로 다른 요청이 기다리지 않게 스레드에서 처리한다
+            status, headers, payload = await asyncio.to_thread(self.handle, scope, body)
+        else:
+            status, headers, payload = self.handle(scope, body)
         await send({"type": "http.response.start", "status": status, "headers": encode_headers(headers)})
         await send({"type": "http.response.body", "body": payload})
+
+    async def _lifespan(self, receive: Callable, send: Callable) -> None:
+        # 모듈을 불러올 때가 아니라 서버가 뜰 때만 실행한다. 테스트나 스크립트가 app.main을
+        # 불러와도 실행 중인 서버의 작업을 건드리지 않게 하기 위해서다.
+        while True:
+            message = await receive()
+            if message["type"] == "lifespan.startup":
+                app_links.log_problems()
+                try:
+                    recovered = recover_interrupted_jobs()
+                    if recovered:
+                        logger.warning("재시작으로 중단된 작업 %d건을 정리했습니다", recovered)
+                except Exception:
+                    logger.exception("중단된 작업 정리 실패")
+                await send({"type": "lifespan.startup.complete"})
+            elif message["type"] == "lifespan.shutdown":
+                await send({"type": "lifespan.shutdown.complete"})
+                return
 
     def _get_session_user(self, scope: Dict[str, Any]):
         headers_raw = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
@@ -125,6 +154,7 @@ class App:
                 or path.startswith("/api/auth/")
                 or path == "/"
                 or path.startswith("/static/")
+                or path in app_links.PATHS
             )
 
             # ── 세션 주입 ────────────────────────────────────────────────
@@ -149,6 +179,15 @@ class App:
             if path.startswith("/api/admin/"):
                 status, headers, payload = _admin_router.handle(scope, body)
                 headers.update(SECURITY_HEADERS)
+                return status, headers, payload
+
+            # ── 앱 연결 파일 ─────────────────────────────────────────────
+            if method == "GET" and path in app_links.PATHS:
+                content = app_links.association_file(path)
+                if content is None:
+                    return json_response({"error": "Not found"}, 404)
+                status, headers, payload = json_response(content)
+                headers["Content-Type"] = "application/json"
                 return status, headers, payload
 
             # ── 정적 파일 ────────────────────────────────────────────────
@@ -246,7 +285,7 @@ class App:
             file_item.filename, file_item.content, target_language,
             output_format, ai_provider, user_id, ocr_engine=ocr_engine,
         )
-        thread = threading.Thread(target=run_translation_pipeline, args=(job,), daemon=True)
+        thread = threading.Thread(target=translate_and_export, args=(job,), daemon=True)
         thread.start()
         return json_response({"job": job.to_dict()}, 202)
 
@@ -273,6 +312,8 @@ class App:
         if job.status not in {"preview_ready", "verified", "completed"}:
             return json_response({"error": f"Job is not ready for export: {job.status}"}, 409)
         exported = export_translation_job(job)
+        if get_job(job_id) is None:
+            return json_response({"error": "Job not found"}, 404)
         status = 200 if exported.status == "completed" else 500
         return json_response({"job": exported.to_dict()}, status)
 
@@ -282,6 +323,8 @@ class App:
             return json_response({"error": "Job not found"}, 404)
         if not self._can_access_job(job, user):
             return json_response({"error": "Forbidden"}, 403)
+        if job.status == "exporting":
+            return json_response({"error": "문서를 생성하는 중입니다. 끝난 뒤 다시 저장해 주세요."}, 409)
         try:
             updates = json.loads(body.decode("utf-8"))
             if not isinstance(updates, list):
@@ -296,6 +339,9 @@ class App:
                 block.translatedText = update_map[block.id]
                 edited += 1
         save_blocks(job_id, blocks)
+        if edited and job.status == "completed":
+            # 이미 만든 문서에는 수정한 내용이 없으므로 다시 생성하게 한다
+            update_job(job_id, status="verified", completed_at=None, exported_path=None)
         return json_response({"updated": edited})
 
     def serve_original(self, job_id: str, user) -> Tuple[int, Dict[str, str], bytes]:
