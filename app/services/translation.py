@@ -517,6 +517,10 @@ class PapagoTranslationProvider(TranslationProvider):
             raise RuntimeError(f"Papago API 오류 (HTTP {exc.code}): {msg}") from exc
 
 
+class TranslationCancelled(Exception):
+    """번역 도중 작업이 삭제돼 남은 텍스트를 보내지 않고 멈춘 경우."""
+
+
 # ── 핵심: translate_blocks ────────────────────────────────────────────
 
 def translate_blocks(
@@ -525,6 +529,7 @@ def translate_blocks(
     target_language: str,
     provider: TranslationProvider,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None,
 ) -> List[DocumentBlock]:
     block_list = list(blocks)
 
@@ -562,6 +567,8 @@ def translate_blocks(
     lock = threading.Lock()
 
     def translate_one_batch(idx_list: List[int]) -> None:
+        if is_cancelled and is_cancelled():
+            raise TranslationCancelled()
         texts_in_batch = [unique_texts[i] for i in idx_list]
         local_fails = 0
         try:

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>계정 삭제 — Document Translate Agent</title>
+    <meta name="theme-color" content="#146c63" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <style>
+      body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+      .card {
+        background: #fff; border: 1px solid var(--line); border-radius: 12px;
+        padding: 32px; width: 100%; max-width: 440px; margin: 20px;
+      }
+      .card h1 { font-size: 22px; margin-bottom: 8px; }
+      .card h2 { font-size: 14px; margin: 20px 0 8px; }
+      .card p, .card li { font-size: 14px; line-height: 1.6; }
+      .card ul { margin: 0; padding-left: 20px; }
+      .muted { color: var(--muted); }
+      form { display: flex; flex-direction: column; gap: 14px; margin-top: 24px; }
+      label { font-size: 13px; color: var(--muted); font-weight: 500; }
+      input {
+        border: 1px solid var(--line); border-radius: 6px; padding: 0 12px;
+        min-height: 44px; font-size: 16px; color: var(--ink); width: 100%; margin-top: 6px;
+      }
+      .delete-btn {
+        min-height: 48px; border-radius: 8px; font-size: 15px; font-weight: 600;
+        background: var(--error); color: #fff; border: none; cursor: pointer;
+      }
+      .delete-btn:disabled { background: #c8d2d8; cursor: not-allowed; }
+      .msg { min-height: 20px; }
+      .msg.error { color: var(--error); }
+      .back { display: block; margin-top: 16px; text-align: center; font-size: 13px; color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>계정 삭제</h1>
+      <p>Document Translate Agent 계정과 올린 문서를 바로 삭제합니다. 삭제한 뒤에는 되돌릴 수 없습니다.</p>
+
+      <h2>삭제되는 정보</h2>
+      <ul>
+        <li>사용자 이름, 이메일, 패스키 공개 키, 로그인 상태</li>
+        <li>올린 원본 문서, 추출한 원문과 번역문, 만든 번역 문서</li>
+        <li>번역 이력</li>
+      </ul>
+
+      <h2>따로 남을 수 있는 정보</h2>
+      <ul class="muted">
+        <li>IP 주소가 담긴 서버 접속 기록</li>
+        <li>번역할 때 외부 번역 회사로 보낸 내용 (각 회사의 보관 기간을 따름)</li>
+        <li>기기에 저장된 패스키 (기기의 암호 설정에서 직접 삭제)</li>
+      </ul>
+
+      <form id="deleteForm">
+        <label>사용자 이름
+          <input id="username" type="text" autocomplete="username" required minlength="2" maxlength="32" />
+        </label>
+        <button class="delete-btn" id="deleteBtn" type="submit">패스키로 확인하고 계정 삭제</button>
+        <p class="msg" id="msg" role="status"></p>
+      </form>
+      <a class="back" id="back" href="/">돌아가기</a>
+    </main>
+    <script src="/static/passkey.js"></script>
+    <script src="/static/delete-account.js"></script>
+  </body>
+</html>
