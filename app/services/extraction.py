@@ -5,9 +5,10 @@ import re
 import subprocess
 from io import BytesIO
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 from app.models import DocumentBlock
+from app.services.inline_markup import has_letters
 
 logger = logging.getLogger(__name__)
 
@@ -711,67 +712,12 @@ def _get_paragraph_bboxes(page) -> List[tuple]:
 
 
 def extract_docx_blocks(path: Path) -> List[DocumentBlock]:
-    """python-docx로 단락 및 표 셀 텍스트를 추출.
-    메타데이터에 단락/테이블 인덱스를 저장해 내보내기 시 원위치 교체에 사용."""
+    """본문·표·글상자·머리글·바닥글·각주·메모의 글자를 문서 순서대로 추출."""
     try:
-        from docx import Document  # type: ignore
+        from app.services.office import extract_docx
     except ImportError as exc:
-        raise RuntimeError(
-            "DOCX 추출에는 python-docx가 필요합니다: pip install python-docx"
-        ) from exc
-
-    doc = Document(path)
-    blocks: List[DocumentBlock] = []
-    order = 0
-
-    # ── 일반 단락 ──────────────────────────────────────────
-    for para_idx, para in enumerate(doc.paragraphs):
-        text = para.text.strip()
-        if not text:
-            continue
-        blocks.append(
-            DocumentBlock(
-                id=f"para-{para_idx}",
-                type="docx_paragraph",
-                sourceText=text,
-                order=order,
-                metadata={
-                    "para_index": para_idx,
-                    "style": para.style.name if para.style else "",
-                    "alignment": str(para.alignment),
-                },
-            )
-        )
-        order += 1
-
-    # ── 표 셀 ──────────────────────────────────────────────
-    for tbl_idx, table in enumerate(doc.tables):
-        seen_cells: set = set()          # 병합 셀 중복 방지
-        for row_idx, row in enumerate(table.rows):
-            for col_idx, cell in enumerate(row.cells):
-                cell_key = id(cell._tc)  # 병합 셀은 같은 _tc를 공유
-                if cell_key in seen_cells:
-                    continue
-                seen_cells.add(cell_key)
-                text = cell.text.strip()
-                if not text:
-                    continue
-                blocks.append(
-                    DocumentBlock(
-                        id=f"tbl-{tbl_idx}-r{row_idx}-c{col_idx}",
-                        type="docx_table_cell",
-                        sourceText=text,
-                        order=order,
-                        metadata={
-                            "table_index": tbl_idx,
-                            "row_index": row_idx,
-                            "col_index": col_idx,
-                        },
-                    )
-                )
-                order += 1
-
-    return blocks
+        raise RuntimeError("DOCX 추출에는 lxml이 필요합니다: pip install lxml") from exc
+    return extract_docx(path)
 
 
 def extract_doc_blocks(path: Path) -> List[DocumentBlock]:
@@ -815,48 +761,13 @@ def extract_doc_blocks(path: Path) -> List[DocumentBlock]:
 
 
 def extract_xlsx_blocks(path: Path) -> List[DocumentBlock]:
-    """openpyxl로 시트별 셀 텍스트를 추출.
-    메타데이터에 시트명·셀 좌표를 저장해 내보내기 시 원위치 교체에 사용."""
+    """시트별 셀과 도형·차트·메모·머리글의 글자를 추출.
+    숫자·날짜·수식 셀은 미리보기에만 보여 주고 번역 대상에서 뺍니다."""
     try:
-        import openpyxl  # type: ignore
+        from app.services.office import extract_xlsx
     except ImportError as exc:
-        raise RuntimeError(
-            "XLSX 추출에는 openpyxl이 필요합니다: pip install openpyxl"
-        ) from exc
-
-    wb = openpyxl.load_workbook(path, data_only=True)
-    blocks: List[DocumentBlock] = []
-    order = 0
-
-    for sheet_name in wb.sheetnames:
-        ws = wb[sheet_name]
-        for row in ws.iter_rows():
-            for cell in row:
-                raw = cell.value
-                if raw is None:
-                    continue
-                text = str(raw).strip()
-                if not text:
-                    continue
-                blocks.append(
-                    DocumentBlock(
-                        id=f"sheet-{sheet_name}-{cell.coordinate}",
-                        type="xlsx_cell",
-                        sourceText=text,
-                        sheetName=sheet_name,
-                        order=order,
-                        metadata={
-                            "sheet": sheet_name,
-                            "coordinate": cell.coordinate,
-                            "row": cell.row,
-                            "col": cell.column,
-                            "number_format": cell.number_format or "General",
-                        },
-                    )
-                )
-                order += 1
-
-    return blocks
+        raise RuntimeError("XLSX 추출에는 lxml이 필요합니다: pip install lxml") from exc
+    return extract_xlsx(path)
 
 
 def extract_xls_blocks(path: Path) -> List[DocumentBlock]:
@@ -879,9 +790,9 @@ def extract_xls_blocks(path: Path) -> List[DocumentBlock]:
         for row_idx in range(ws.nrows):
             for col_idx in range(ws.ncols):
                 cell = ws.cell(row_idx, col_idx)
-                if cell.ctype == xlrd.XL_CELL_EMPTY:
+                if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
                     continue
-                text = str(cell.value).strip()
+                text, extra = _xls_value(xlrd, cell, wb.datemode)
                 if not text:
                     continue
                 # openpyxl 호환 좌표 문자열 생성 (A1, B2, ...)
@@ -899,12 +810,32 @@ def extract_xls_blocks(path: Path) -> List[DocumentBlock]:
                             "coordinate": coordinate,
                             "row": row_idx + 1,
                             "col": col_idx + 1,
+                            **extra,
                         },
                     )
                 )
                 order += 1
 
     return blocks
+
+
+def _xls_value(xlrd, cell, datemode: int) -> Tuple[str, dict]:
+    """(미리보기 글자, 메타데이터). 숫자·날짜는 번역하지 않고 원래 형식으로 내보낸다."""
+    if cell.ctype == xlrd.XL_CELL_NUMBER:
+        number = int(cell.value) if float(cell.value).is_integer() else cell.value
+        return str(number), {"translatable": False, "number": number}
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        try:
+            moment = xlrd.xldate_as_datetime(cell.value, datemode)
+            return str(moment), {"translatable": False, "datetime": moment.isoformat()}
+        except Exception:
+            return str(cell.value), {"translatable": False, "number": cell.value}
+    if cell.ctype == xlrd.XL_CELL_BOOLEAN:
+        return str(bool(cell.value)).upper(), {"translatable": False, "boolean": bool(cell.value)}
+    if cell.ctype == xlrd.XL_CELL_ERROR:
+        return xlrd.error_text_from_code.get(cell.value, "#N/A"), {"translatable": False}
+    text = str(cell.value).strip()
+    return text, {} if has_letters(text) else {"translatable": False}
 
 
 def _col_letter(col_idx: int) -> str:

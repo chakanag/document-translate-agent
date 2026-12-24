@@ -1,4 +1,5 @@
 import concurrent.futures
+import html
 import json
 import logging
 import os
@@ -10,6 +11,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 from app.models import DocumentBlock
 from app.provider_settings import provider_model, provider_secret, provider_value
+from app.services.inline_markup import MARKUP_RULE, escape_for_xml, has_markup, markup_to_plain
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,11 @@ OLLAMA_BATCH_MAX_CHARS = 3_000
 
 
 # ── 공통 유틸 ─────────────────────────────────────────────────────────
+
+def _markup_rule(texts: Iterable[str]) -> str:
+    """표식이 든 텍스트가 있을 때만 표식 보존 지시를 덧붙인다."""
+    return MARKUP_RULE if any(has_markup(t) for t in texts) else ""
+
 
 def _numbered_prompt(texts: List[str]) -> str:
     """[N] 마커 형식의 배치 입력 문자열 생성."""
@@ -78,6 +85,9 @@ def _build_batches(
 # ── Provider 베이스 ────────────────────────────────────────────────────
 
 class TranslationProvider:
+    # 문단 속 서식 표식(<g1>…</g1>, <x1/>)을 보존할 수 있는지. False면 표식 없는 글자만 보낸다.
+    supports_markup = True
+
     def translate(self, text: str, source_language: str, target_language: str) -> str:
         raise NotImplementedError
 
@@ -144,7 +154,7 @@ class OpenAITranslationProvider(TranslationProvider):
             "You are a professional document translator. Preserve numbers, "
             "placeholders, line breaks, table cell meaning, and proper nouns. "
             "Return only the translated text."
-        )
+        ) + _markup_rule([text])
         return self._call(system, f"Translate from {source_language} to {target_language}.\n\n{text}")
 
     def translate_batch(self, texts: List[str], source_language: str, target_language: str) -> List[str]:
@@ -153,7 +163,7 @@ class OpenAITranslationProvider(TranslationProvider):
         system = (
             "You are a professional document translator. Preserve numbers, placeholders, "
             "line breaks, table cell meaning, and proper nouns."
-        )
+        ) + _markup_rule(texts)
         user = (
             f"Translate each numbered block from {source_language} to {target_language}. "
             "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
@@ -209,7 +219,7 @@ class GeminiTranslationProvider(TranslationProvider):
             "You are a professional document translator. Preserve numbers, "
             "placeholders, line breaks, table cell meaning, and proper nouns. "
             f"Translate from {source_language} to {target_language}. "
-            f"Return only the translated text.\n\n{text}"
+            f"Return only the translated text.{_markup_rule([text])}\n\n{text}"
         )
         return self._call(prompt)
 
@@ -218,7 +228,7 @@ class GeminiTranslationProvider(TranslationProvider):
             return [self.translate(texts[0], source_language, target_language)]
         prompt = (
             "You are a professional document translator. Preserve numbers, placeholders, "
-            "line breaks, table cell meaning, and proper nouns.\n\n"
+            f"line breaks, table cell meaning, and proper nouns.{_markup_rule(texts)}\n\n"
             f"Translate each numbered block from {source_language} to {target_language}. "
             "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
             + _numbered_prompt(texts)
@@ -292,7 +302,7 @@ class AnthropicTranslationProvider(TranslationProvider):
         system = (
             "You are a professional document translator. Preserve numbers, placeholders, "
             "line breaks, table cell meaning, and proper nouns. Return only the translated text."
-        )
+        ) + _markup_rule([text])
         return self._call(system, f"Translate from {source_language} to {target_language}.\n\n{text}")
 
     def translate_batch(self, texts: List[str], source_language: str, target_language: str) -> List[str]:
@@ -301,7 +311,7 @@ class AnthropicTranslationProvider(TranslationProvider):
         system = (
             "You are a professional document translator. Preserve numbers, placeholders, "
             "line breaks, table cell meaning, and proper nouns."
-        )
+        ) + _markup_rule(texts)
         user = (
             f"Translate each numbered block from {source_language} to {target_language}. "
             "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
@@ -340,7 +350,8 @@ class OllamaTranslationProvider(TranslationProvider):
             "stream": False,
             "prompt": (
                 "You are a professional document translator. Preserve numbers, placeholders, "
-                "line breaks, table cell meaning, and proper nouns. Return only the translated text.\n\n"
+                "line breaks, table cell meaning, and proper nouns. Return only the translated text."
+                f"{_markup_rule([text])}\n\n"
                 f"Translate from {source_language} to {target_language}.\n\n{text}"
             ),
             "options": {"temperature": 0.1},
@@ -366,7 +377,7 @@ class OllamaTranslationProvider(TranslationProvider):
         numbered = _numbered_prompt(texts)
         prompt = (
             "You are a professional document translator. Preserve numbers, placeholders, "
-            "line breaks, table cell meaning, and proper nouns.\n\n"
+            f"line breaks, table cell meaning, and proper nouns.{_markup_rule(texts)}\n\n"
             f"Translate each numbered block from {source_language} to {target_language}. "
             "Keep the [N] markers exactly as-is. Output ONLY the translated blocks with their markers.\n\n"
             + numbered
@@ -433,11 +444,25 @@ class DeepLTranslationProvider(TranslationProvider):
     def translate_batch(
         self, texts: List[str], source_language: str, target_language: str
     ) -> List[str]:
-        body = json.dumps({
-            "text":        texts,
+        # 서식 표식이 든 텍스트는 DeepL의 XML 모드로 따로 보낸다.
+        tagged = [i for i, t in enumerate(texts) if has_markup(t)]
+        if tagged and len(tagged) < len(texts):
+            results = list(texts)
+            rest = [i for i in range(len(texts)) if i not in set(tagged)]
+            for group in (tagged, rest):
+                part = self.translate_batch([texts[i] for i in group], source_language, target_language)
+                for i, translated in zip(group, part):
+                    results[i] = translated
+            return results
+
+        request: Dict[str, object] = {
+            "text":        [escape_for_xml(t) for t in texts] if tagged else texts,
             "source_lang": self._lc(source_language),
             "target_lang": self._lc(target_language),
-        }).encode("utf-8")
+        }
+        if tagged:
+            request.update(tag_handling="xml", outline_detection=False)
+        body = json.dumps(request).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}/v2/translate",
             data=body,
@@ -450,7 +475,8 @@ class DeepLTranslationProvider(TranslationProvider):
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
-            return [t["text"] for t in payload["translations"]]
+            translated = [t["text"] for t in payload["translations"]]
+            return [html.unescape(t) for t in translated] if tagged else translated
         except urllib.error.HTTPError as exc:
             try:
                 err = json.loads(exc.read().decode("utf-8"))
@@ -464,6 +490,8 @@ class DeepLTranslationProvider(TranslationProvider):
 
 class PapagoTranslationProvider(TranslationProvider):
     """Naver Cloud Platform NMT API — 한·일·영 번역 품질 최상."""
+
+    supports_markup = False     # NMT 텍스트 API는 태그 보존을 보장하지 않는다
 
     _LANG = {
         "ko": "ko", "en": "en", "ja": "ja",
@@ -533,15 +561,23 @@ def translate_blocks(
 ) -> List[DocumentBlock]:
     block_list = list(blocks)
 
-    # 1) 번역이 필요한 블록만 추림
+    # 1) 번역이 필요한 블록만 추림 (숫자·날짜·수식 셀은 원래 값을 그대로 둔다)
+    for b in block_list:
+        if b.metadata.get("translatable") is False:
+            b.translatedText = b.sourceText
     non_empty_indices = [
-        i for i, b in enumerate(block_list) if b.sourceText.strip()
+        i for i, b in enumerate(block_list)
+        if b.sourceText.strip() and b.metadata.get("translatable") is not False
     ]
     if not non_empty_indices:
         return block_list
 
     # 2) 중복 제거 — 동일 텍스트는 1회만 번역 (표 헤더, 공통 라벨 등)
-    all_texts    = [block_list[i].sourceText for i in non_empty_indices]
+    def request_text(block: DocumentBlock) -> str:
+        markup = block.metadata.get("markup")
+        return markup if markup and provider.supports_markup else block.sourceText
+
+    all_texts    = [request_text(block_list[i]) for i in non_empty_indices]
     unique_texts = list(dict.fromkeys(all_texts))   # 순서 유지
     text_to_idx  = {text: pos for pos, text in enumerate(unique_texts)}
 
@@ -609,9 +645,13 @@ def translate_blocks(
 
     # 6) 결과를 블록에 적용
     for i in non_empty_indices:
-        text = block_list[i].sourceText
-        pos  = text_to_idx[text]
-        block_list[i].translatedText = translated_unique[pos] or text
+        block = block_list[i]
+        text  = request_text(block)
+        translated = translated_unique[text_to_idx[text]] or text
+        if text != block.sourceText:
+            block.metadata["translatedMarkup"] = translated
+            translated = markup_to_plain(translated, block.metadata) or block.sourceText
+        block.translatedText = translated
 
     if fail_count[0] > 0:
         logger.error(

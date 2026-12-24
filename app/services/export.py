@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable, List, Optional
 
@@ -285,66 +286,17 @@ def export_pdf_vision_ocr(job: TranslationJob, blocks: List[DocumentBlock]) -> P
 
 
 def export_docx_preserving(job: TranslationJob, blocks: List[DocumentBlock]) -> Path:
-    """원본 docx의 스타일/서식을 유지하면서 번역 텍스트만 교체.
-    extraction.py 의 extract_docx_blocks()와 block.id 구조를 공유합니다.
+    """원본 docx에서 글자만 번역문으로 바꾼다 (서식·그림·각주 등은 그대로).
     원본이 .doc 바이너리인 경우 서식 없이 새 DOCX를 생성합니다."""
-    try:
-        from docx import Document  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError(
-            "DOCX 내보내기에는 python-docx가 필요합니다: pip install python-docx"
-        ) from exc
-
     if not job.originalPath:
         raise RuntimeError("원본 파일 경로가 없습니다")
 
-    original_ext = Path(job.originalPath).suffix.lower()
-
-    # ── .doc 바이너리: python-docx로 열 수 없으므로 새 문서로 생성 ──
-    if original_ext == ".doc":
-        return _export_docx_from_blocks(blocks, EXPORTS_DIR / f"{job.id}.docx")
-
-    # ── .docx: 원본 열고 텍스트만 교체 (서식 유지) ───────────────────
-    doc = Document(job.originalPath)
-    translation_map = {b.id: (b.translatedText or "") for b in blocks}
-
-    # 일반 단락 교체
-    for para_idx, para in enumerate(doc.paragraphs):
-        translated = translation_map.get(f"para-{para_idx}")
-        if translated is None:
-            continue
-        # runs 전체를 유지하되 첫 번째 run에 번역문을 넣고 나머지를 비움
-        # → bold/italic/font/color 등 인라인 서식이 첫 run 기준으로 유지됨
-        if para.runs:
-            para.runs[0].text = translated
-            for run in para.runs[1:]:
-                run.text = ""
-        else:
-            para.clear()
-            para.add_run(translated)
-
-    # 표 셀 교체
-    seen_cells: set = set()
-    for tbl_idx, table in enumerate(doc.tables):
-        for row_idx, row in enumerate(table.rows):
-            for col_idx, cell in enumerate(row.cells):
-                cell_key = id(cell._tc)
-                if cell_key in seen_cells:
-                    continue
-                seen_cells.add(cell_key)
-                translated = translation_map.get(f"tbl-{tbl_idx}-r{row_idx}-c{col_idx}")
-                if translated is None:
-                    continue
-                if cell.paragraphs and cell.paragraphs[0].runs:
-                    cell.paragraphs[0].runs[0].text = translated
-                    for run in cell.paragraphs[0].runs[1:]:
-                        run.text = ""
-                elif cell.paragraphs:
-                    cell.paragraphs[0].clear()
-                    cell.paragraphs[0].add_run(translated)
-
     out_path = EXPORTS_DIR / f"{job.id}.docx"
-    doc.save(out_path)
+    if Path(job.originalPath).suffix.lower() == ".doc":
+        return _export_docx_from_blocks(blocks, out_path)
+
+    from app.services.office import export_docx
+    export_docx(Path(job.originalPath), blocks, out_path)
     return out_path
 
 
@@ -363,50 +315,35 @@ def _export_docx_from_blocks(blocks: List[DocumentBlock], out_path: Path) -> Pat
 
 
 def export_xlsx_preserving(job: TranslationJob, blocks: List[DocumentBlock]) -> Path:
-    """xlsx 서식을 유지하면서 번역 텍스트만 교체.
+    """원본 xlsx에서 글자만 번역문으로 바꾼다 (숫자·수식·차트·서식은 그대로).
     원본이 .xls 바이너리인 경우 서식 없이 새 XLSX를 생성합니다."""
-    try:
-        import openpyxl  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError(
-            "XLSX 내보내기에는 openpyxl이 필요합니다: pip install openpyxl"
-        ) from exc
-
     if not job.originalPath:
         raise RuntimeError("원본 파일 경로가 없습니다")
 
     out_path = EXPORTS_DIR / f"{job.id}.xlsx"
-    original_ext = Path(job.originalPath).suffix.lower()
-
-    # ── .xls 바이너리: openpyxl로 열 수 없으므로 새 문서로 생성 ───────
-    if original_ext == ".xls":
+    if Path(job.originalPath).suffix.lower() == ".xls":
         return _export_xlsx_from_blocks(blocks, out_path)
 
-    # ── .xlsx: 원본 열고 셀 값만 교체 (서식 유지) ────────────────────
-    # keep_vba=True 로 매크로 유지, data_only=False 로 수식 셀도 보존
-    wb = openpyxl.load_workbook(job.originalPath, keep_vba=True)
-    translation_map = {b.id: (b.translatedText or "") for b in blocks}
-
-    for sheet_name in wb.sheetnames:
-        ws = wb[sheet_name]
-        for row in ws.iter_rows():
-            for cell in row:
-                block_id = f"sheet-{sheet_name}-{cell.coordinate}"
-                translated = translation_map.get(block_id)
-                if translated is None:
-                    continue
-                # 셀 값만 교체 — number_format, font, fill, border 등은 그대로
-                cell.value = translated
-
-    wb.save(out_path)
+    from app.services.office import export_xlsx
+    export_xlsx(Path(job.originalPath), blocks, out_path)
     return out_path
+
+
+def _xls_cell_value(block: DocumentBlock):
+    """사용자가 고치지 않은 숫자·날짜·참거짓은 원래 형식 그대로 돌려준다."""
+    if block.translatedText in (None, block.sourceText):
+        for key in ("number", "boolean"):
+            if key in block.metadata:
+                return block.metadata[key]
+        if "datetime" in block.metadata:
+            return datetime.fromisoformat(block.metadata["datetime"])
+    return block.translatedText or ""
 
 
 def _export_xlsx_from_blocks(blocks: List[DocumentBlock], out_path: Path) -> Path:
     """번역 블록만으로 새 XLSX 문서를 생성 (서식 없음).
     .xls 바이너리처럼 원본 서식을 읽을 수 없는 경우에 사용."""
     import openpyxl  # type: ignore
-    from openpyxl.utils import get_column_letter
 
     wb = openpyxl.Workbook()
     sheets: dict = {}
@@ -425,8 +362,10 @@ def _export_xlsx_from_blocks(blocks: List[DocumentBlock], out_path: Path) -> Pat
         else:
             ws = sheets[sheet_name]
 
-        coord = block.metadata.get("coordinate", "A1")
-        ws[coord] = block.translatedText or ""
+        cell = ws[block.metadata.get("coordinate", "A1")]
+        cell.value = _xls_cell_value(block)
+        if isinstance(cell.value, str):
+            cell.data_type = "s"    # "="로 시작하는 글자가 수식이 되지 않게 한다
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_path)
