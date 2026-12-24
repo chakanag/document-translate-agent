@@ -111,7 +111,7 @@ async function toggleActive(userId, isActive) {
 }
 
 async function removeUser(userId, username) {
-  if (!confirm(`'${username}' 계정을 삭제할까요? 복구할 수 없습니다.`)) return;
+  if (!confirm(`'${username}' 계정과 이 사용자가 올린 문서를 모두 삭제할까요? 복구할 수 없습니다.`)) return;
   const res = await fetch(`/api/admin/users/${userId}`, { method: "DELETE" });
   if (!res.ok) { const d = await res.json(); alert(d.error || "삭제 실패"); return; }
   loadUsers();

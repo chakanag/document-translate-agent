@@ -1,4 +1,4 @@
-const CACHE = "dta-v1";
+const CACHE = "dta-v2";
 const PRECACHE = [
   "/",
   "/static/styles.css",

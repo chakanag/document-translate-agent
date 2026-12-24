@@ -13,7 +13,7 @@ from app.services.export import export_job
 from app.services.extraction import extract_blocks
 from app.services.language import detect_blocks_language
 from app.services.translation import get_translation_provider, is_provider_available, translate_blocks
-from app.storage import create_job, load_blocks, save_blocks, update_job, utc_now
+from app.storage import create_job, get_job, load_blocks, purge_if_job_deleted, save_blocks, update_job, utc_now
 
 
 def create_translation_job(
@@ -83,7 +83,8 @@ def run_translation_pipeline(job: TranslationJob) -> TranslationJob:
                 save_blocks(job.id, blocks)   # 부분 결과 저장
 
         translated_blocks = translate_blocks(
-            blocks, source_language, job.targetLanguage, provider, on_progress
+            blocks, source_language, job.targetLanguage, provider, on_progress,
+            is_cancelled=lambda: get_job(job.id) is None,
         )
         save_blocks(job.id, translated_blocks)
 
@@ -91,6 +92,10 @@ def run_translation_pipeline(job: TranslationJob) -> TranslationJob:
         update_job(job.id, status="preview_ready", warnings_json=json.dumps(warnings, ensure_ascii=False))
         return update_job(job.id, status="verified")
     except Exception as exc:
+        # 번역 중에 작업이나 계정이 삭제된 경우: 뒤늦게 저장된 파일을 지우고 끝낸다.
+        if purge_if_job_deleted(job.id):
+            logger.info("[pipeline] 삭제된 작업이라 번역을 중단함 job=%s", job.id)
+            return job
         logger.exception("[pipeline] 번역 실패 job=%s provider=%s: %s", job.id, job.aiProvider, exc)
         return update_job(job.id, status="failed", error_message=str(exc))
 

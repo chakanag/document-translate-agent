@@ -24,12 +24,14 @@ from app.storage import (
     create_user,
     delete_challenge,
     delete_session,
+    delete_user,
     get_challenge,
     get_credential_by_id,
     get_credentials_by_user,
     get_session,
     get_user_by_id,
     get_user_by_username,
+    is_last_admin,
     update_credential_sign_count,
     utc_now,
 )
@@ -102,6 +104,10 @@ class AuthRouter:
                 return self.login_begin(scope, body)
             if method == "POST" and path == "/api/auth/login/complete":
                 return self.login_complete(scope, body)
+            if method == "POST" and path == "/api/auth/delete/begin":
+                return self.delete_begin(scope, body)
+            if method == "POST" and path == "/api/auth/delete/complete":
+                return self.delete_complete(scope, body)
             if method == "POST" and path == "/api/auth/logout":
                 return self.logout(scope)
             if method == "GET" and path == "/api/auth/me":
@@ -250,32 +256,33 @@ class AuthRouter:
 
         return _json(json.loads(webauthn.options_to_json(options)))
 
-    def login_complete(self, scope: Dict[str, Any], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+    def _verify_passkey(self, body: bytes, challenge_type: str, require_active: bool):
+        """challenge와 패스키 서명을 확인. (user, None) 또는 (None, 오류 응답)을 반환."""
         data = json.loads(body or b"{}")
         credential = data.get("credential")
         raw_challenge = data.get("challenge")
         if not credential or not raw_challenge:
-            return _json({"error": "credential과 challenge가 필요합니다"}, 400)
+            return None, _json({"error": "credential과 challenge가 필요합니다"}, 400)
 
         stored = get_challenge(raw_challenge)
         if not stored:
-            return _json({"error": "challenge가 만료되었거나 유효하지 않습니다"}, 400)
+            return None, _json({"error": "challenge가 만료되었거나 유효하지 않습니다"}, 400)
         if stored["expires_at"] < utc_now():
             delete_challenge(raw_challenge)
-            return _json({"error": "challenge가 만료되었습니다"}, 400)
-        if stored["type"] != "authentication":
-            return _json({"error": "잘못된 challenge 타입입니다"}, 400)
+            return None, _json({"error": "challenge가 만료되었습니다"}, 400)
+        if stored["type"] != challenge_type:
+            return None, _json({"error": "잘못된 challenge 타입입니다"}, 400)
         delete_challenge(raw_challenge)
 
         user = get_user_by_id(stored["user_id"])
-        if not user or not user.isActive:
-            return _json({"error": "사용자를 찾을 수 없습니다"}, 404)
+        if not user or (require_active and not user.isActive):
+            return None, _json({"error": "사용자를 찾을 수 없습니다"}, 404)
 
         # credential ID로 저장된 키 조회
         cred_id_b64 = credential.get("id") or credential.get("rawId")
         stored_cred = get_credential_by_id(cred_id_b64)
         if not stored_cred or stored_cred["user_id"] != user.id:
-            return _json({"error": "패스키를 찾을 수 없습니다"}, 400)
+            return None, _json({"error": "패스키를 찾을 수 없습니다"}, 400)
 
         try:
             challenge_bytes = base64url_to_bytes(raw_challenge)
@@ -286,13 +293,62 @@ class AuthRouter:
                 current_sign_count=stored_cred["sign_count"],
             )
         except Exception as exc:
-            return _json({"error": f"패스키 검증 실패: {exc}"}, 400)
+            return None, _json({"error": f"패스키 검증 실패: {exc}"}, 400)
 
         update_credential_sign_count(cred_id_b64, verification.new_sign_count)
+        return user, None
+
+    def login_complete(self, scope: Dict[str, Any], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+        user, error = self._verify_passkey(body, "authentication", require_active=True)
+        if error:
+            return error
 
         session = _issue_session(user.id)
         status, headers, payload = _json({"user": user.to_dict()})
         headers["Set-Cookie"] = _session_cookie(session.id, secure=_is_https(scope))
+        return status, headers, payload
+
+    # ── 회원 탈퇴 ─────────────────────────────────────────────────────
+    # 로그인 세션 대신 패스키로 본인을 확인한다. 승인 대기 중이거나 정지된 계정은
+    # 로그인할 수 없지만 탈퇴는 할 수 있어야 하기 때문이다.
+
+    def delete_begin(self, scope: Dict[str, Any], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+        if not rate_limit.check(_get_ip(scope), "login"):
+            return _json({"error": "요청이 너무 많습니다. 잠시 후 다시 시도하세요."}, 429)
+
+        data = json.loads(body or b"{}")
+        username = (data.get("username") or "").strip()
+        err = _validate_username(username)
+        if err:
+            return _json({"error": err}, 400)
+
+        user = get_user_by_username(username)
+        creds = get_credentials_by_user(user.id) if user else []
+        if not creds:
+            return _json({"error": "등록되지 않은 사용자이거나 패스키가 없습니다"}, 404)
+
+        options = generate_authentication_options([base64url_to_bytes(c["id"]) for c in creds])
+        create_challenge(
+            challenge=bytes_to_base64url(options.challenge),
+            user_id=user.id,
+            username=username,
+            challenge_type="account_deletion",
+            expires_at=_utc_after(CHALLENGE_TTL_SECONDS),
+        )
+        return _json(json.loads(webauthn.options_to_json(options)))
+
+    def delete_complete(self, scope: Dict[str, Any], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+        user, error = self._verify_passkey(body, "account_deletion", require_active=False)
+        if error:
+            return error
+        # 관리자가 한 명도 없으면 승인할 사람이 없어지고, 사용자가 0명이면 다음 가입자가
+        # 관리자가 되므로 마지막 관리자는 막는다. 본인 확인 뒤에만 알려 준다.
+        if is_last_admin(user.id):
+            return _json({"error": "마지막 관리자 계정은 탈퇴할 수 없습니다. 먼저 다른 사용자를 관리자로 지정하세요."}, 409)
+
+        delete_user(user.id)
+        status, headers, payload = _json({"deleted": True})
+        headers["Set-Cookie"] = _clear_cookie()
         return status, headers, payload
 
     def logout(self, scope: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:

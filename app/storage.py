@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from app.config import BLOCKS_DIR, DB_PATH, ensure_storage_dirs
+from app.config import BLOCKS_DIR, DB_PATH, EXPORTS_DIR, ORIGINALS_DIR, ensure_storage_dirs
 from app.models import DocumentBlock, Session, TranslationJob, User
 
 
@@ -211,18 +211,48 @@ def list_jobs(user_id: Optional[str] = None) -> List[TranslationJob]:
     return [row_to_job(row) for row in rows]
 
 
+def job_files(job_id: str) -> List[Path]:
+    """작업 ID로 시작하는 저장 파일 전부 (원본, 추출 블록, 내보낸 문서).
+
+    DB에 기록된 경로만 지우면 다른 형식으로 내보낸 파일이나, 기록 전에 실패한
+    파일이 남을 수 있어 디렉터리를 직접 조회한다. ID는 uuid4 hex(32자)라 접두어가
+    다른 작업과 겹치지 않는다.
+    """
+    if not job_id:
+        return []
+    found: List[Path] = []
+    for directory, separator in ((ORIGINALS_DIR, "-"), (BLOCKS_DIR, "."), (EXPORTS_DIR, ".")):
+        if directory.exists():
+            prefix = f"{job_id}{separator}"
+            found.extend(p for p in directory.iterdir() if p.is_file() and p.name.startswith(prefix))
+    return found
+
+
+def purge_job_files(job_id: str, *recorded_paths: Optional[str]) -> None:
+    for path in {*job_files(job_id), *(Path(raw) for raw in recorded_paths if raw)}:
+        if path.is_file():
+            path.unlink()
+
+
+def purge_if_job_deleted(job_id: str) -> bool:
+    """작업이 이미 삭제됐으면 뒤늦게 생긴 파일까지 지우고 True를 반환."""
+    if get_job(job_id) is not None:
+        return False
+    purge_job_files(job_id)
+    return True
+
+
 def delete_job(job_id: str) -> bool:
     job = get_job(job_id)
     if job is None:
         return False
-    for raw_path in (job.originalPath, job.exportedPath, str(blocks_path(job_id))):
-        if not raw_path:
-            continue
-        path = Path(raw_path)
-        if path.exists() and path.is_file():
-            path.unlink()
+    # 파일 삭제가 실패하면 행이 남아 다시 시도할 수 있게 파일부터 지운다.
+    purge_job_files(job_id, job.originalPath, job.exportedPath)
     with connect() as con:
         con.execute("DELETE FROM translation_jobs WHERE id = ?", (job_id,))
+    # 그 사이 번역 스레드가 다시 쓴 파일을 지운다. 이후에 쓰는 파일은
+    # purge_if_job_deleted()로 번역 스레드가 직접 정리한다.
+    purge_job_files(job_id)
     return True
 
 
@@ -323,8 +353,30 @@ def update_user(user_id: str, **changes: object) -> bool:
     return cur.rowcount > 0
 
 
+def is_last_admin(user_id: str) -> bool:
+    """이 사용자를 지우면 활성 관리자가 한 명도 남지 않는지."""
+    user = get_user_by_id(user_id)
+    if user is None or user.role != "admin":
+        return False
+    return not any(u.role == "admin" and u.isActive and u.id != user_id for u in list_users())
+
+
 def delete_user(user_id: str) -> bool:
+    """계정과 그 계정에 딸린 데이터를 모두 삭제.
+
+    작업 행, 디스크의 원본/블록/내보내기 파일, 미사용 challenge, 패스키, 세션이
+    대상이다. 패스키와 세션은 외래 키 CASCADE로 함께 지워진다.
+    """
+    user = get_user_by_id(user_id)
+    if user is None:
+        return False
+    for job in list_jobs(user_id):
+        delete_job(job.id)
     with connect() as con:
+        con.execute(
+            "DELETE FROM webauthn_challenges WHERE user_id = ? OR username = ?",
+            (user_id, user.username),
+        )
         cur = con.execute("DELETE FROM users WHERE id = ?", (user_id,))
     return cur.rowcount > 0
 
