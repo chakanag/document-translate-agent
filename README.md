@@ -84,6 +84,12 @@ Ollama 번역 생성은 `generate_timeout_seconds`가 `null`이면 timeout 없�
 
 계정과 함께 패스키, 세션, 번역 이력, 원본 문서, 추출 블록, 내보낸 문서가 삭제됩니다. 관리자가 사용자를 삭제할 때도 같습니다. 활성 관리자가 한 명뿐이면 그 계정은 삭제할 수 없습니다.
 
+## 외부 AI 전송 동의
+
+OpenAI, Gemini, Anthropic, DeepL, Papago로 번역하거나 Claude Vision OCR을 쓰려면 먼저 사용자의 동의가 필요합니다. 동의가 없으면 서버가 업로드를 거절하고(403, `consent_required`) 파일을 저장하지 않습니다. 사용자는 화면 위의 "AI 전송 동의"에서 철회할 수 있습니다.
+
+안내 내용은 `app/ai_consent.py`에 있습니다. 공개하기 전에 회사별 `country`, `retention`, `contact`를 실제 계약에 맞게 채워야 합니다. 내용을 바꾸면 사용자에게 다시 동의를 받습니다. 번역 회사를 추가할 때도 이 파일에 함께 등록합니다.
+
 ## PDF 레이아웃 보존
 
 PDF에서 원본 이미지, 차트, 테이블 선, 배경을 유지하고 텍스트만 바꾸려면 PyMuPDF가 필요합니다.

@@ -830,3 +830,29 @@ button:disabled,
     display: none;
   }
 }
+
+/* ── 외부 AI 전송 동의 ──────────────────────────────────── */
+.consent-dialog {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.consent-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+.consent-dialog h2 { font-size: 18px; margin-bottom: 8px; }
+.consent-card { margin: 14px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); }
+.consent-card h3 { margin: 0 0 8px; font-size: 15px; }
+.consent-card dl { display: grid; grid-template-columns: 84px 1fr; gap: 4px 10px; margin: 0; }
+.consent-card dt { color: var(--muted); }
+.consent-card dd { margin: 0; }
+.consent-card .consent-secondary { margin-top: 12px; }
+.consent-note { color: var(--muted); font-size: 13px; }
+.consent-error { color: var(--error); font-size: 13px; }
+.consent-actions { display: flex; gap: 10px; margin-top: 16px; }
+.consent-actions button { flex: 1; min-height: 44px; }
+.consent-dialog .consent-secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }

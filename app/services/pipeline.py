@@ -7,12 +7,13 @@ from typing import List
 
 logger = logging.getLogger(__name__)
 
+from app.ai_consent import missing_consents
 from app.config import ORIGINALS_DIR, SUPPORTED_INPUT_TYPES, SUPPORTED_OUTPUT_TYPES
 from app.models import DocumentBlock, TranslationJob
 from app.services.export import export_job
 from app.services.extraction import extract_blocks
 from app.services.language import detect_blocks_language
-from app.services.translation import get_translation_provider, is_provider_available, translate_blocks
+from app.services.translation import TranslationCancelled, get_translation_provider, is_provider_available, translate_blocks
 from app.storage import create_job, get_job, load_blocks, purge_if_job_deleted, save_blocks, update_job, utc_now
 
 
@@ -56,6 +57,15 @@ def create_translation_job(
     return create_job(job)
 
 
+def _should_stop(job: TranslationJob) -> bool:
+    """다음 묶음을 보내기 직전에 확인: 작업이 삭제됐거나 전송 동의를 철회했는지."""
+    if get_job(job.id) is None:
+        return True
+    if job.userId and missing_consents(job.userId, job.aiProvider, job.fileType, "none"):
+        raise TranslationCancelled("외부 전송 동의를 철회해 번역을 중단했습니다")
+    return False
+
+
 def run_translation_pipeline(job: TranslationJob) -> TranslationJob:
     try:
         update_job(job.id, status="extracting")
@@ -84,7 +94,7 @@ def run_translation_pipeline(job: TranslationJob) -> TranslationJob:
 
         translated_blocks = translate_blocks(
             blocks, source_language, job.targetLanguage, provider, on_progress,
-            is_cancelled=lambda: get_job(job.id) is None,
+            is_cancelled=lambda: _should_stop(job),
         )
         save_blocks(job.id, translated_blocks)
 

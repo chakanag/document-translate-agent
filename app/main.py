@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 from urllib.parse import parse_qs, quote
 
 from app.admin.routes import AdminRouter
+from app.ai_consent import RECIPIENTS, agreed_ids, missing_consents
 from app.auth import rate_limit
 from app.auth.routes import AuthRouter, _parse_cookie
 from app.config import BASE_DIR, DEFAULT_TARGET_LANGUAGE, MAX_UPLOAD_BYTES, ensure_storage_dirs
@@ -19,6 +20,7 @@ from app.models import TranslationJob
 from app.services.pipeline import create_translation_job, export_translation_job, run_translation_pipeline
 from app.services.translation import available_providers
 from app.storage import (
+    delete_consent,
     delete_expired_challenges,
     delete_expired_sessions,
     delete_job,
@@ -29,6 +31,7 @@ from app.storage import (
     list_jobs,
     load_blocks,
     save_blocks,
+    save_consent,
     utc_now,
 )
 
@@ -166,6 +169,12 @@ class App:
                 return json_response({"ok": True})
             if method == "GET" and path == "/api/providers":
                 return json_response({"providers": available_providers()})
+            if method == "GET" and path == "/api/consents":
+                return self.list_consents(user)
+            if method == "POST" and path == "/api/consents":
+                return self.agree(body, user)
+            if method == "DELETE" and path.startswith("/api/consents/"):
+                return json_response({"withdrawn": delete_consent(user.id, path.split("/")[3])})
             if method == "POST" and path == "/api/documents":
                 if not rate_limit.check(ip, "upload"):
                     return json_response({"error": "Too many uploads. Please wait a moment."}, 429)
@@ -242,6 +251,17 @@ class App:
             ocr_engine = "none"
         user = scope.get("user")
         user_id = user.id if user else None
+
+        # ── 외부 회사 전송 동의 확인 (파일을 저장하기 전) ─────────────────
+        missing = missing_consents(user_id, ai_provider, ext, ocr_engine)
+        if missing:
+            names = ", ".join(r.name for r in missing)
+            return json_response({
+                "error": f"문서를 {names}(으)로 보내는 데 동의가 필요합니다",
+                "code": "consent_required",
+                "recipients": [r.to_dict() for r in missing],
+            }, 403)
+
         job = create_translation_job(
             file_item.filename, file_item.content, target_language,
             output_format, ai_provider, user_id, ocr_engine=ocr_engine,
@@ -249,6 +269,26 @@ class App:
         thread = threading.Thread(target=run_translation_pipeline, args=(job,), daemon=True)
         thread.start()
         return json_response({"job": job.to_dict()}, 202)
+
+    def list_consents(self, user) -> Tuple[int, Dict[str, str], bytes]:
+        agreed = agreed_ids(user.id)
+        return json_response(
+            {"recipients": [{**r.to_dict(), "agreed": r.id in agreed} for r in RECIPIENTS.values()]}
+        )
+
+    def agree(self, body: bytes, user) -> Tuple[int, Dict[str, str], bytes]:
+        try:
+            wanted = {str(c["id"]): str(c["version"]) for c in json.loads(body)["consents"]}
+        except (ValueError, KeyError, TypeError):
+            return json_response({"error": "잘못된 요청입니다"}, 400)
+        if not wanted or any(rid not in RECIPIENTS for rid in wanted):
+            return json_response({"error": "알 수 없는 동의 대상입니다"}, 400)
+        # 사용자가 본 안내와 지금 안내가 다르면 동의로 치지 않는다.
+        if any(RECIPIENTS[rid].version != version for rid, version in wanted.items()):
+            return json_response({"error": "안내 내용이 바뀌었습니다. 새로고침한 뒤 다시 확인해 주세요."}, 409)
+        for rid, version in wanted.items():
+            save_consent(user.id, rid, version)
+        return self.list_consents(user)
 
     def preview(self, job_id: str, user) -> Tuple[int, Dict[str, str], bytes]:
         job = get_job(job_id)
