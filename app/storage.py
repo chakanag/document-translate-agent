@@ -93,6 +93,18 @@ def init_db() -> None:
             )
             """
         )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_consents (
+                user_id TEXT NOT NULL,
+                recipient_id TEXT NOT NULL,
+                version TEXT NOT NULL,
+                agreed_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, recipient_id),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
         # 마이그레이션: 기존 테이블에 컬럼 추가
         _migrate(con)
 
@@ -386,7 +398,7 @@ def delete_user(user_id: str) -> bool:
     """계정과 그 계정에 딸린 데이터를 모두 삭제.
 
     작업 행, 디스크의 원본/블록/내보내기 파일, 미사용 challenge, 패스키, 세션이
-    대상이다. 패스키와 세션은 외래 키 CASCADE로 함께 지워진다.
+    대상이다. 패스키, 세션, 외부 AI 전송 동의는 외래 키 CASCADE로 함께 지워진다.
     """
     user = get_user_by_id(user_id)
     if user is None:
@@ -491,6 +503,30 @@ def delete_challenge(challenge: str) -> None:
 def delete_expired_challenges() -> None:
     with connect() as con:
         con.execute("DELETE FROM webauthn_challenges WHERE expires_at < ?", (utc_now(),))
+
+
+# ── 외부 AI 전송 동의 ─────────────────────────────────────────────────
+
+def save_consent(user_id: str, recipient_id: str, version: str) -> None:
+    with connect() as con:
+        con.execute(
+            "INSERT OR REPLACE INTO ai_consents (user_id, recipient_id, version, agreed_at) VALUES (?,?,?,?)",
+            (user_id, recipient_id, version, utc_now()),
+        )
+
+
+def list_consents(user_id: str) -> List[dict]:
+    with connect() as con:
+        rows = con.execute("SELECT * FROM ai_consents WHERE user_id = ?", (user_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_consent(user_id: str, recipient_id: str) -> bool:
+    with connect() as con:
+        cur = con.execute(
+            "DELETE FROM ai_consents WHERE user_id = ? AND recipient_id = ?", (user_id, recipient_id)
+        )
+    return cur.rowcount > 0
 
 
 # ── Admin Stats ───────────────────────────────────────────────────────

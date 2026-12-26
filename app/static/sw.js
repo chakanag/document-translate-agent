@@ -1,8 +1,9 @@
-const CACHE = "dta-v2";
+const CACHE = "dta-v3";
 const PRECACHE = [
   "/",
   "/static/styles.css",
   "/static/app.js",
+  "/static/consent.js",
   "/static/manifest.json",
   "/static/icons/icon-192.svg",
   "/static/icons/icon-512.svg",

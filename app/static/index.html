@@ -27,6 +27,9 @@
                style="min-height:36px;padding:0 12px;border-radius:6px;font-size:12px;font-weight:700;background:#146c63;color:#fff;border:none;text-decoration:none;display:inline-flex;align-items:center;">
               관리자 패널
             </a>
+            <button id="consentBtn" style="min-height:36px;padding:0 12px;border-radius:6px;font-size:12px;background:transparent;color:var(--muted);border:1px solid var(--line);">
+              AI 전송 동의
+            </button>
             <button id="logoutBtn" style="min-height:36px;padding:0 12px;border-radius:6px;font-size:12px;background:transparent;color:var(--muted);border:1px solid var(--line);">
               로그아웃
             </button>
@@ -178,6 +181,20 @@
       </aside>
     </main>
 
+    <!-- 외부 AI 전송 동의 -->
+    <dialog id="consentDialog" class="consent-dialog" aria-labelledby="consentTitle">
+      <h2 id="consentTitle"></h2>
+      <p id="consentIntro"></p>
+      <div id="consentList"></div>
+      <p id="consentNote" class="consent-note"></p>
+      <p id="consentError" class="consent-error" role="alert"></p>
+      <div class="consent-actions">
+        <button type="button" id="consentCancel" class="consent-secondary"></button>
+        <button type="button" id="consentAgree">동의하고 번역</button>
+      </div>
+    </dialog>
+
+    <script src="/static/consent.js"></script>
     <script src="/static/app.js"></script>
   </body>
 </html>

@@ -224,6 +224,17 @@ uploadForm.addEventListener("submit", async (event) => {
     return;
   }
 
+  // 외부 회사로 보내는 엔진이면 업로드 전에 동의를 받는다 (서버에서도 다시 확인)
+  try {
+    if (!(await ensureConsent(aiProviderSelect.value, file.name, ocrEngine.value))) {
+      setStatus("동의하지 않아 번역하지 않았습니다. 문서는 전송되지 않았습니다.");
+      return;
+    }
+  } catch (error) {
+    setStatus(error.message, true);
+    return;
+  }
+
   setStatus("업로드 중...");
   exportButton.disabled = true;
   downloadLink.classList.add("disabled");
