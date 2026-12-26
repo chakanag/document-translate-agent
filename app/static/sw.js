@@ -24,11 +24,10 @@ self.addEventListener("activate", (e) => {
   self.clients.claim();
 });
 
-// 이 파일이 한 글자라도 바뀌면 설치가 다시 돌아 화면 파일을 새로 받는다.
-// 마지막 갱신: 2026-12-26 스캔 PDF 자동 인식 기본값
 self.addEventListener("fetch", (e) => {
   if (e.request.url.includes("/api/")) return;
+  // 항상 서버의 최신 파일을 먼저 쓰고, 연결이 안 될 때만 저장해 둔 파일을 쓴다.
   e.respondWith(
-    caches.match(e.request).then((cached) => cached || fetch(e.request))
+    fetch(e.request).catch(async () => (await caches.match(e.request)) || Response.error())
   );
 });
