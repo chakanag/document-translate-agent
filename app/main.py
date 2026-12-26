@@ -461,7 +461,9 @@ def file_response(path: Path) -> Tuple[int, Dict[str, str], bytes]:
     if not path.exists() or not path.is_file():
         return json_response({"error": "File not found"}, 404)
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    headers = {"Content-Type": content_type, **SECURITY_HEADERS}
+    # 브라우저가 화면 파일을 저장하지 않게 한다. no-cache로는 닫았던 탭을 복원하거나 뒤로 갈 때
+    # 예전 파일이 다시 쓰일 수 있어, 배포 뒤 예전 화면과 새 코드가 섞인다.
+    headers = {"Content-Type": content_type, "Cache-Control": "no-store", **SECURITY_HEADERS}
     return 200, headers, path.read_bytes()
 
 
