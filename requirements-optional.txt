@@ -1,10 +1,10 @@
 # Optional for layout-preserving PDF translation.
-PyMuPDF>=1.24.0
+PyMuPDF>=1.24.10
 
 # OCR support for image-based (scanned) PDFs.
-# Requires tesseract-ocr + tesseract-ocr-jpn + tesseract-ocr-eng system packages.
+# Requires tesseract-ocr with the eng, jpn, jpn-vert, kor, chi-sim and chi-tra packages.
 pytesseract>=0.3.10
-Pillow>=10.0.0
+Pillow>=10.3.0
 
 # Document format support.
 python-docx>=1.1.0

@@ -92,6 +92,8 @@ PDF에서 원본 이미지, 차트, 테이블 선, 배경을 유지하고 텍스
 ./scripts/install_optional.sh
 ```
 
+스캔(이미지) PDF는 자동으로 알아보고 Tesseract로 읽습니다. 비용이 들지 않고 문서가 서버 밖으로 나가지 않습니다. 언어팩은 `eng`, `jpn`, `jpn_vert`, `kor`, `chi_sim`, `chi_tra`가 필요하며 Dockerfile에 들어 있습니다.
+
 상세 전략은 [docs/pdf-layout-preserving-strategy.md](/Users/chakanag/DEV/00_repository/Document-translate-agent/docs/pdf-layout-preserving-strategy.md)를 참고하세요.
 
 ## 모바일 앱 연결

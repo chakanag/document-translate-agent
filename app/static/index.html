@@ -80,10 +80,10 @@
             <!-- OCR 옵션: PDF 선택 시에만 표시 -->
             <div id="ocrRow" class="ocr-row" hidden>
               <label class="ocr-label">
-                <span>📷 스캔 PDF OCR</span>
+                <span>📷 스캔 PDF 인식</span>
                 <select id="ocrEngine" name="ocrEngine">
-                  <option value="none">사용 안 함 (텍스트 PDF)</option>
-                  <option value="tesseract">Tesseract OCR (무료 · 로컬)</option>
+                  <option value="tesseract" selected>자동 (스캔 페이지만 무료로 인식)</option>
+                  <option value="none">사용 안 함</option>
                   <option value="claude_vision">Claude Vision OCR (AI · 유료)</option>
                 </select>
               </label>

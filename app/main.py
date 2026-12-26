@@ -276,9 +276,10 @@ class App:
         target_language = str(form.get("targetLanguage") or DEFAULT_TARGET_LANGUAGE)
         output_format = str(form.get("outputFormat") or ext or "txt")
         ai_provider = str(form.get("aiProvider") or "demo")
-        ocr_engine = str(form.get("ocrEngine") or "none")
+        # 기본은 무료 자동 인식: 글자가 든 PDF에는 영향이 없고 스캔 페이지만 읽는다
+        ocr_engine = str(form.get("ocrEngine") or "tesseract")
         if ocr_engine not in {"none", "tesseract", "claude_vision"}:
-            ocr_engine = "none"
+            ocr_engine = "tesseract"
         user = scope.get("user")
         user_id = user.id if user else None
         job = create_translation_job(

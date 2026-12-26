@@ -3,6 +3,7 @@ from typing import Iterable, List, Optional
 
 from app.config import EXPORTS_DIR
 from app.models import DocumentBlock, TranslationJob
+from app.services.pdf_layout import draw_scanned_pages, pdf_blocks_to_docx
 
 # 한글(CJK)을 지원하는 시스템 폰트 후보 목록 (macOS → Linux → Windows 순)
 _CJK_FONT_CANDIDATES = [
@@ -38,6 +39,8 @@ def export_job(job: TranslationJob, blocks: List[DocumentBlock]) -> Path:
         if has_inplace:
             return export_pdf_layout_preserving(job, blocks)
         return export_pdf_vision_ocr(job, blocks)
+    if job.outputFormat in {"doc", "docx"} and job.fileType == "pdf":
+        return pdf_blocks_to_docx(blocks, EXPORTS_DIR / f"{job.id}.docx", job.originalPath)
     if job.outputFormat in {"doc", "docx"}:
         return export_docx_preserving(job, blocks)
     if job.outputFormat in {"xls", "xlsx"}:
@@ -73,7 +76,7 @@ def export_pdf_layout_preserving(job: TranslationJob, blocks: List[DocumentBlock
     ]
 
     # ── ① 벡터 텍스트(pdf_text_span)만 Redact으로 제거 ──────────────────
-    # (pdf_ocr_span은 이미지 위에 있으므로 redact 불필요 — draw_rect로 처리)
+    # (pdf_ocr_span은 이미지 위에 있으므로 redact 불필요 — 아래 ④에서 처리)
     for block in pdf_blocks:
         if block.type != "pdf_text_span":
             continue
@@ -88,8 +91,10 @@ def export_pdf_layout_preserving(job: TranslationJob, blocks: List[DocumentBlock
     cjk_font_path = _find_cjk_font()
     font_registered: set = set()   # 페이지별 폰트 등록 여부 추적
 
-    # ── ③ 번역 텍스트 삽입 ───────────────────────────────────────────────
+    # ── ③ 번역 텍스트 삽입 (벡터 텍스트) ─────────────────────────────────
     for block in pdf_blocks:
+        if block.type != "pdf_text_span":
+            continue
         page_idx = block.pageNumber - 1 if block.pageNumber else 0
         page = doc[page_idx]
 
@@ -106,10 +111,6 @@ def export_pdf_layout_preserving(job: TranslationJob, blocks: List[DocumentBlock
         text = block.translatedText or ""
         font_size = max(5, min(block.fontSize or 9, 14))
 
-        # OCR 블록: 이미지 위에 흰 사각형을 덮어 원본 텍스트 이미지를 가림
-        if block.type == "pdf_ocr_span":
-            page.draw_rect(rect, color=(1, 1, 1), fill=(1, 1, 1))
-
         inserted = page.insert_textbox(
             rect, text, fontsize=font_size, fontname=fontname,
             color=(0, 0, 0), align=fitz.TEXT_ALIGN_LEFT,
@@ -122,7 +123,13 @@ def export_pdf_layout_preserving(job: TranslationJob, blocks: List[DocumentBlock
                 color=(0, 0, 0), align=fitz.TEXT_ALIGN_LEFT,
             )
 
-    doc.save(out_path)
+    # ── ④ 스캔 페이지: 원문 자리를 덮고 번역문을 앉힌다 ──────────────────
+    scanned = [block for block in pdf_blocks if block.type == "pdf_ocr_span"]
+    if scanned:
+        draw_scanned_pages(doc, scanned, cjk_font_path)
+        doc.save(out_path, garbage=3, deflate=True)
+    else:
+        doc.save(out_path)
     doc.close()
     return out_path
 
