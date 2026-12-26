@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 from app.config import ORIGINALS_DIR, SUPPORTED_INPUT_TYPES, SUPPORTED_OUTPUT_TYPES
 from app.models import DocumentBlock, TranslationJob
-from app.services.export import export_job
+from app.services.export_process import export_in_process
 from app.services.extraction import extract_blocks
 from app.services.language import detect_blocks_language
 from app.services.translation import get_translation_provider, is_provider_available, translate_blocks
@@ -57,6 +57,20 @@ def create_translation_job(
 
 
 def run_translation_pipeline(job: TranslationJob) -> TranslationJob:
+    """번역만 하고 verified로 끝낸다."""
+    return _run_pipeline(job, auto_export=False)
+
+
+def translate_and_export(job: TranslationJob) -> TranslationJob:
+    """번역이 끝나면 이어서 문서까지 만든다.
+
+    verified를 거치지 않고 exporting으로 넘어간다. 웹 화면은 verified를 보면 상태 확인을
+    멈추므로, 문서가 생기기 전에 멈추지 않게 하기 위해서다.
+    """
+    return _run_pipeline(job, auto_export=True)
+
+
+def _run_pipeline(job: TranslationJob, auto_export: bool) -> TranslationJob:
     try:
         update_job(job.id, status="extracting")
         blocks = extract_blocks(Path(job.originalPath), job.fileType, ocr_engine=job.ocrEngine)
@@ -89,8 +103,11 @@ def run_translation_pipeline(job: TranslationJob) -> TranslationJob:
         save_blocks(job.id, translated_blocks)
 
         warnings = qa_warnings(job, translated_blocks)
-        update_job(job.id, status="preview_ready", warnings_json=json.dumps(warnings, ensure_ascii=False))
-        return update_job(job.id, status="verified")
+        update_job(
+            job.id,
+            status="exporting" if auto_export else "verified",
+            warnings_json=json.dumps(warnings, ensure_ascii=False),
+        )
     except Exception as exc:
         # 번역 중에 작업이나 계정이 삭제된 경우: 뒤늦게 저장된 파일을 지우고 끝낸다.
         if purge_if_job_deleted(job.id):
@@ -98,16 +115,24 @@ def run_translation_pipeline(job: TranslationJob) -> TranslationJob:
             return job
         logger.exception("[pipeline] 번역 실패 job=%s provider=%s: %s", job.id, job.aiProvider, exc)
         return update_job(job.id, status="failed", error_message=str(exc))
+    return export_translation_job(job) if auto_export else get_job(job.id) or job
 
 
 def export_translation_job(job: TranslationJob) -> TranslationJob:
+    """문서를 만든다. 실패해도 번역은 남아 있으므로 verified로 되돌려 다시 만들 수 있게 한다."""
     try:
         update_job(job.id, status="exporting")
         blocks = load_blocks(job.id)
-        out_path = export_job(job, blocks)
-        return update_job(job.id, status="completed", completed_at=utc_now(), exported_path=str(out_path))
+        out_path = export_in_process(job, blocks)
+        return update_job(
+            job.id, status="completed", completed_at=utc_now(), exported_path=str(out_path), error_message=None,
+        )
     except Exception as exc:
-        return update_job(job.id, status="failed", error_message=str(exc))
+        # 생성하는 동안 작업이나 계정이 삭제된 경우
+        if purge_if_job_deleted(job.id):
+            return job
+        logger.exception("[pipeline] 문서 생성 실패 job=%s: %s", job.id, exc)
+        return update_job(job.id, status="verified", error_message=f"문서 생성 실패: {exc}")
 
 
 def extension_for(file_name: str) -> str:

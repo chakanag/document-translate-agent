@@ -9,7 +9,8 @@ from webauthn.helpers.structs import (
     AuthenticatorTransport,
 )
 
-from app.config import RP_ID, RP_NAME, RP_ORIGIN
+from app.app_links import allowed_origins
+from app.config import RP_ID, RP_NAME
 
 
 def generate_registration_options(user_id: str, username: str, existing_credential_ids: List[bytes]):
@@ -37,7 +38,7 @@ def verify_registration(challenge_bytes: bytes, credential_response: dict):
         credential=credential_response,
         expected_challenge=challenge_bytes,
         expected_rp_id=RP_ID,
-        expected_origin=RP_ORIGIN,
+        expected_origin=allowed_origins(),
         require_user_verification=False,
     )
 
@@ -58,7 +59,7 @@ def verify_authentication(challenge_bytes: bytes, credential_response: dict,
         credential=credential_response,
         expected_challenge=challenge_bytes,
         expected_rp_id=RP_ID,
-        expected_origin=RP_ORIGIN,
+        expected_origin=allowed_origins(),
         credential_public_key=public_key,
         credential_current_sign_count=current_sign_count,
         require_user_verification=False,

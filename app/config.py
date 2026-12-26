@@ -18,7 +18,12 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
 # WebAuthn / 세션 설정
 RP_ID = os.environ.get("RP_ID", "localhost")
 RP_NAME = "Document Translate Agent"
-RP_ORIGIN = os.environ.get("RP_ORIGIN", "http://localhost:8010")
+RP_ORIGIN = os.environ.get("RP_ORIGIN", "http://localhost:8010")  # 쉼표로 여러 개 지정 가능
+
+# 모바일 앱 연결 — 값이 비어 있으면 연결 파일은 404이고 웹 로그인만 받는다 (app/app_links.py)
+APPLE_APP_IDS = os.environ.get("APPLE_APP_IDS", "")                # TeamID.번들ID
+ANDROID_PACKAGE_NAME = os.environ.get("ANDROID_PACKAGE_NAME", "")
+ANDROID_CERT_SHA256 = os.environ.get("ANDROID_CERT_SHA256", "")    # 서명 인증서 SHA-256 지문
 SESSION_DURATION_DAYS = 30
 CHALLENGE_TTL_SECONDS = 300  # 5분
 
