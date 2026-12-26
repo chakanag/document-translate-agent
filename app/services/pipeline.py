@@ -154,6 +154,7 @@ def qa_warnings(job: TranslationJob, blocks: List[DocumentBlock]) -> List[str]:
         translatable = [
             b for b in blocks
             if b.sourceText.strip() and (b.translatedText or "").strip()
+            and b.metadata.get("translatable") is not False
         ]
         if translatable:
             unchanged = [
