@@ -24,6 +24,8 @@ self.addEventListener("activate", (e) => {
   self.clients.claim();
 });
 
+// 이 파일이 한 글자라도 바뀌면 설치가 다시 돌아 화면 파일을 새로 받는다.
+// 마지막 갱신: 2026-12-26 스캔 PDF 자동 인식 기본값
 self.addEventListener("fetch", (e) => {
   if (e.request.url.includes("/api/")) return;
   e.respondWith(

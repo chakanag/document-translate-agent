@@ -149,7 +149,7 @@ fileInput.addEventListener("change", async () => {
       _updateOcrCostHint(pageCount);
     } else {
       ocrRow.hidden = true;
-      if (ocrEngine) ocrEngine.value = "none";
+      if (ocrEngine) ocrEngine.value = "tesseract";
     }
   }
 });
@@ -173,7 +173,7 @@ function statusLabel(status, aiProvider) {
   const providerName = PROVIDER_LABELS[aiProvider] || aiProvider || "AI";
   const labels = {
     queued:            "대기 중...",
-    extracting:        "문서 텍스트 추출 중...",
+    extracting:        "문서에서 글자를 읽는 중... (스캔본은 쪽마다 몇 초 걸립니다)",
     detecting_language:"언어 감지 중...",
     translating:       `번역 중... (${providerName} 처리 중)`,
     preview_ready:     "번역 완료 — 미리보기 로드 중",

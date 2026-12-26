@@ -14,6 +14,9 @@ logger = logging.getLogger(__name__)
 # ── OCR 설정 ────────────────────────────────────────────────────────────
 # 페이지당 추출된 문자 수가 이 값 미만이면 스캔 페이지로 판단 → OCR 시도
 _OCR_CHAR_THRESHOLD = 20
+# 큰 그림이 깔린 페이지는 글자가 이만큼 있어도 스캔본으로 본다 (스캐너가 찍은 쪽 번호·날짜 등)
+_STAMP_CHAR_LIMIT = 100
+# 아래 세 값은 claude_vision 모드의 위치 탐지에만 쓴다 (일반 인식은 app/services/ocr.py)
 # OCR 렌더링 배율 (높을수록 정확도 ↑, 메모리 ↑)
 _OCR_ZOOM = 2.0
 # Tesseract 최소 신뢰도 (0~100). 이하 단어는 무시
@@ -27,11 +30,14 @@ _VISION_MODEL = "claude-haiku-4-5-20251001"
 _PDF_BATCH_PAGES = 2
 
 
-def extract_blocks(path: Path, file_type: str, ocr_engine: str = "none") -> List[DocumentBlock]:
+def extract_blocks(
+    path: Path, file_type: str, ocr_engine: str = "none", notes: List[str] = None
+) -> List[DocumentBlock]:
+    """notes를 넘기면 읽지 못한 스캔 페이지 같은 안내를 담아 준다."""
     if file_type in {"txt", "md"}:
         return extract_text_blocks(path, file_type)
     if file_type == "pdf":
-        return extract_pdf_blocks(path, ocr_engine=ocr_engine)
+        return extract_pdf_blocks(path, ocr_engine=ocr_engine, notes=notes)
     if file_type == "docx":
         return extract_docx_blocks(path)
     if file_type == "doc":
@@ -65,18 +71,25 @@ def extract_text_blocks(path: Path, file_type: str) -> List[DocumentBlock]:
     return blocks
 
 
-def extract_pdf_blocks(path: Path, ocr_engine: str = "none") -> List[DocumentBlock]:
+def extract_pdf_blocks(
+    path: Path, ocr_engine: str = "none", notes: List[str] = None
+) -> List[DocumentBlock]:
     try:
         import fitz  # type: ignore
     except ImportError as exc:
         raise RuntimeError(
             "PDF extraction requires PyMuPDF. Install dependencies with: python3 -m pip install PyMuPDF"
         ) from exc
+    from app.services.ocr import ScanReader
 
     doc = fitz.open(path)
     page_count = len(doc)
     blocks: List[DocumentBlock] = []
     order = 0
+    reader = None                      # 스캔 페이지를 처음 만났을 때 준비
+    reader_error = ""
+    skipped_pages: List[int] = []      # 인식을 꺼 두어 건너뛴 스캔 페이지
+    failed_pages: List[int] = []       # 인식하다 오류가 난 스캔 페이지
 
     # ── Claude document API 사전 추출 (claude_vision 모드) ─────────────────
     # Claude Chat과 동일하게 PDF 전체를 document API로 전송 → 고품질 OCR
@@ -124,7 +137,7 @@ def extract_pdf_blocks(path: Path, ocr_engine: str = "none") -> List[DocumentBlo
 
         # ── 페이지 처리 분기 ────────────────────────────────────────────
         page_char_count = sum(len(b.sourceText) for b in page_text_blocks)
-        is_scanned = page_char_count < _OCR_CHAR_THRESHOLD
+        is_scanned = _is_scanned(page, raw, page_char_count)
         page_num = page_index + 1
 
         if ocr_engine == "claude_vision":
@@ -166,24 +179,79 @@ def extract_pdf_blocks(path: Path, ocr_engine: str = "none") -> List[DocumentBlo
                 )
 
         elif is_scanned and ocr_engine == "tesseract":
-            logger.warning(
-                "[OCR] 페이지 %d 스캔 감지 (chars=%d) → tesseract",
-                page_num, page_char_count,
-            )
             try:
-                ocr_blocks = _extract_page_ocr(page, page_index, order)
-                if ocr_blocks:
-                    blocks.extend(ocr_blocks)
-                    order += len(ocr_blocks)
-                    continue
+                if reader is None and not reader_error:
+                    reader = ScanReader()
+                if reader is not None:
+                    ocr_blocks = reader.read_page(page, page_index, order)
+                    logger.info("[OCR] 페이지 %d: %d 문단 인식", page_num, len(ocr_blocks))
+                    if ocr_blocks:
+                        blocks.extend(ocr_blocks)
+                        order += len(ocr_blocks)
+                        continue
             except Exception as exc:
-                logger.warning("[OCR] 페이지 %d Tesseract 실패: %s", page_num, exc)
+                logger.exception("[OCR] 페이지 %d 인식 실패", page_num)
+                if reader is None:
+                    reader_error = str(exc)
+                failed_pages.append(page_num)
+            else:
+                if reader is None:
+                    failed_pages.append(page_num)
+
+        elif is_scanned and _has_large_image(page, raw):
+            skipped_pages.append(page_num)
 
         blocks.extend(page_text_blocks)
         order += len(page_text_blocks)
 
     doc.close()
+    if not blocks:
+        if reader_error:
+            raise RuntimeError(reader_error)
+        if failed_pages:
+            raise RuntimeError("스캔된 페이지의 글자를 인식하는 중 오류가 났습니다. 잠시 뒤 다시 시도해 주세요.")
+        if skipped_pages:
+            raise RuntimeError(
+                "이미지로 된 스캔 PDF라 글자를 읽지 못했습니다. '스캔 PDF 인식'을 '자동'으로 두고 다시 올려 주세요."
+            )
+        raise RuntimeError(
+            "문서에서 글자를 찾지 못했습니다. 스캔본이라면 더 선명하게(300dpi 권장) 스캔해 다시 올려 주세요."
+        )
+    if notes is not None:
+        if failed_pages:
+            notes.append(f"{_page_list(failed_pages)}은 글자를 인식하지 못해 원본 그대로입니다.")
+        if skipped_pages:
+            notes.append(f"{_page_list(skipped_pages)}은 스캔된 이미지인데 인식이 꺼져 있어 번역하지 않았습니다.")
     return blocks
+
+
+def _read_scanned_page(page, page_index: int, order_start: int) -> List[DocumentBlock]:
+    from app.services.ocr import ScanReader
+
+    return ScanReader().read_page(page, page_index, order_start)
+
+
+def _page_list(pages: List[int]) -> str:
+    shown = ", ".join(str(p) for p in pages[:10])
+    return f"{shown}쪽 등 {len(pages)}개 쪽" if len(pages) > 10 else f"{shown}쪽"
+
+
+def _has_large_image(page, raw: dict) -> bool:
+    """그림이 페이지 절반 넘게 덮고 있는지."""
+    total = page.rect.width * page.rect.height
+    covered = 0.0
+    for block in raw.get("blocks", []):
+        if block.get("type") == 1:
+            x0, y0, x1, y1 = block["bbox"]
+            covered += max(0.0, min(x1, page.rect.width) - max(x0, 0)) * max(0.0, min(y1, page.rect.height) - max(y0, 0))
+    return covered > total * 0.5
+
+
+def _is_scanned(page, raw: dict, char_count: int) -> bool:
+    """글자가 거의 없거나, 스캔 그림 위에 스캐너가 찍은 짧은 문구만 있는 페이지."""
+    if char_count < _OCR_CHAR_THRESHOLD:
+        return True
+    return char_count < _STAMP_CHAR_LIMIT and _has_large_image(page, raw)
 
 
 def _fetch_pdf_claude_doc(path: Path, page_count: int) -> dict:
@@ -413,117 +481,7 @@ def _map_claude_text_to_bboxes(
             metadata={"ocr_engine": "claude_doc", "ocr_confidence": 100},
         ))
 
-    return out if out else _extract_page_ocr(page, page_index, order_start)
-
-
-def _extract_page_ocr(page, page_index: int, order_start: int) -> List[DocumentBlock]:
-    """이미지 기반(스캔) PDF 페이지를 Tesseract OCR로 텍스트 추출.
-
-    반환값: pdf_ocr_span 타입의 DocumentBlock 리스트.
-    각 블록은 라인 단위로 묶이며, PDF 포인트 좌표의 bbox를 포함합니다.
-    """
-    try:
-        import pytesseract  # type: ignore
-        from PIL import Image  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError(
-            "OCR 기능에는 pytesseract와 Pillow가 필요합니다.\n"
-            "  pip install pytesseract Pillow\n"
-            "  (시스템에 tesseract-ocr 바이너리도 필요합니다)"
-        ) from exc
-
-    import fitz  # type: ignore  # 이미 임포트되어 있지만 명시
-
-    # ── 페이지를 고해상도 이미지로 렌더링 ───────────────────────────────
-    mat = fitz.Matrix(_OCR_ZOOM, _OCR_ZOOM)
-    pix = page.get_pixmap(matrix=mat, alpha=False)
-    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-
-    # ── Tesseract OCR (단어 + bounding box 포함 출력) ────────────────────
-    try:
-        ocr_data = pytesseract.image_to_data(
-            img,
-            output_type=pytesseract.Output.DICT,
-            lang=_OCR_LANG,
-            config="--psm 3",  # 자동 페이지 분할 (mixed layout 대응)
-        )
-    except pytesseract.TesseractNotFoundError as exc:
-        raise RuntimeError(
-            "tesseract 실행파일을 찾을 수 없습니다.\n"
-            "Dockerfile에 tesseract-ocr 패키지를 추가하세요:\n"
-            "  apt-get install tesseract-ocr tesseract-ocr-jpn tesseract-ocr-eng"
-        ) from exc
-
-    # ── 단어를 (block, par, line) 기준으로 묶어 라인 단위 블록 생성 ──────
-    # Tesseract Output.DICT 구조: 동일 key는 같은 라인
-    line_map: dict = {}
-    for i in range(len(ocr_data["text"])):
-        word = ocr_data["text"][i].strip()
-        conf = int(ocr_data["conf"][i])
-        # conf == -1 은 레이아웃 구분자, _OCR_MIN_CONF 미만은 노이즈
-        if conf < _OCR_MIN_CONF or not word:
-            continue
-
-        key = (
-            ocr_data["block_num"][i],
-            ocr_data["par_num"][i],
-            ocr_data["line_num"][i],
-        )
-        px_x  = ocr_data["left"][i]
-        px_y  = ocr_data["top"][i]
-        px_x2 = px_x + ocr_data["width"][i]
-        px_y2 = px_y + ocr_data["height"][i]
-
-        if key not in line_map:
-            line_map[key] = {
-                "words":  [],
-                "x":  px_x,   "y":  px_y,
-                "x2": px_x2,  "y2": px_y2,
-                "confs": [],
-            }
-        else:
-            line_map[key]["x2"] = max(line_map[key]["x2"], px_x2)
-            line_map[key]["y2"] = max(line_map[key]["y2"], px_y2)
-
-        line_map[key]["words"].append(word)
-        line_map[key]["confs"].append(conf)
-
-    # ── DocumentBlock 생성 ───────────────────────────────────────────────
-    result: List[DocumentBlock] = []
-    for idx, (_, ln) in enumerate(sorted(line_map.items())):
-        text = " ".join(ln["words"]).strip()
-        if not text:
-            continue
-
-        # 픽셀 좌표 → PDF 포인트 좌표 (zoom 역변환)
-        x0 = ln["x"]  / _OCR_ZOOM
-        y0 = ln["y"]  / _OCR_ZOOM
-        x1 = ln["x2"] / _OCR_ZOOM
-        y1 = ln["y2"] / _OCR_ZOOM
-
-        line_height = y1 - y0
-        font_size   = max(6.0, round(line_height * 0.75, 1))
-        avg_conf    = sum(ln["confs"]) / len(ln["confs"])
-
-        result.append(
-            DocumentBlock(
-                id=f"page-{page_index + 1}-ocr-{order_start + idx + 1}",
-                type="pdf_ocr_span",
-                sourceText=text,
-                translatedText=None,
-                pageNumber=page_index + 1,
-                bbox=(x0, y0, x1, y1),
-                fontSize=font_size,
-                order=order_start + idx,
-                metadata={
-                    "ocr_confidence": round(avg_conf, 1),
-                    "font": None,
-                    "color": 0,
-                },
-            )
-        )
-
-    return result
+    return out if out else _read_scanned_page(page, page_index, order_start)
 
 
 def _extract_page_claude_vision(page, page_index: int, order_start: int) -> List[DocumentBlock]:
@@ -601,7 +559,7 @@ def _extract_page_claude_vision(page, page_index: int, order_start: int) -> List
         logger.error("[Vision OCR] 페이지 %d API 실패: %s", page_index + 1, exc)
         # API 실패 → Tesseract 결과로 폴백
         if para_bboxes:
-            return _extract_page_ocr(page, page_index, order_start)
+            return _read_scanned_page(page, page_index, order_start)
         raise RuntimeError(f"Claude Vision API 호출 실패: {exc}") from exc
 
     # ── Step 3: Claude Vision 텍스트를 단락 단위로 분할 ─────────────────
@@ -650,7 +608,7 @@ def _extract_page_claude_vision(page, page_index: int, order_start: int) -> List
             metadata={"ocr_engine": "claude_vision", "ocr_confidence": 100},
         ))
 
-    return out if out else _extract_page_ocr(page, page_index, order_start)
+    return out if out else _read_scanned_page(page, page_index, order_start)
 
 
 def _get_paragraph_bboxes(page) -> List[tuple]:

@@ -23,7 +23,7 @@ def create_translation_job(
     output_format: str,
     ai_provider: str,
     user_id: str = None,
-    ocr_engine: str = "none",
+    ocr_engine: str = "tesseract",
 ) -> TranslationJob:
     file_type = extension_for(original_file_name)
     if file_type not in SUPPORTED_INPUT_TYPES:
@@ -73,7 +73,8 @@ def translate_and_export(job: TranslationJob) -> TranslationJob:
 def _run_pipeline(job: TranslationJob, auto_export: bool) -> TranslationJob:
     try:
         update_job(job.id, status="extracting")
-        blocks = extract_blocks(Path(job.originalPath), job.fileType, ocr_engine=job.ocrEngine)
+        notes: List[str] = []
+        blocks = extract_blocks(Path(job.originalPath), job.fileType, ocr_engine=job.ocrEngine, notes=notes)
         if not blocks:
             raise RuntimeError("No extractable text was found")
         save_blocks(job.id, blocks)
@@ -102,7 +103,7 @@ def _run_pipeline(job: TranslationJob, auto_export: bool) -> TranslationJob:
         )
         save_blocks(job.id, translated_blocks)
 
-        warnings = qa_warnings(job, translated_blocks)
+        warnings = notes + qa_warnings(job, translated_blocks)
         update_job(
             job.id,
             status="exporting" if auto_export else "verified",
@@ -176,10 +177,19 @@ def qa_warnings(job: TranslationJob, blocks: List[DocumentBlock]) -> List[str]:
                 )
 
     if job.fileType == "pdf":
-        warnings.append(
-            "PDF는 텍스트 위치(bounding box) 기반으로 교체됩니다. "
-            "이미지로 삽입된 텍스트(스캔 PDF 등)는 OCR 없이는 번역되지 않습니다."
-        )
+        scanned = [b for b in blocks if b.type == "pdf_ocr_span"]
+        if scanned:
+            pages = len({b.pageNumber for b in scanned})
+            unsure = sorted({b.pageNumber for b in scanned if b.metadata.get("ocr_unsure") and b.pageNumber})
+            warnings.append(
+                f"스캔된 {pages}개 쪽은 이미지에서 글자를 인식해 번역했습니다. "
+                "숫자와 고유명사는 원본과 대조해 주세요."
+            )
+            if unsure:
+                shown = ", ".join(str(p) for p in unsure[:10])
+                warnings.append(f"{shown}쪽{' 등' if len(unsure) > 10 else ''}에는 흐리게 읽힌 글자가 있습니다.")
+        if len(scanned) < len(blocks):
+            warnings.append("PDF 본문은 원래 글자 위치에 맞춰 교체됩니다. 본문에 삽입된 그림 속 글자는 번역되지 않습니다.")
     return warnings
 
 
