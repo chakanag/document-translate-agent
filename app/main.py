@@ -20,7 +20,7 @@ from app.config import BASE_DIR, DEFAULT_TARGET_LANGUAGE, MAX_UPLOAD_BYTES, ensu
 logger = logging.getLogger(__name__)
 from app.models import TranslationJob
 from app.services.pipeline import create_translation_job, export_translation_job, translate_and_export
-from app.services.translation import available_providers
+from app.services.translation import can_use_provider, providers_for
 from app.storage import (
     delete_consent,
     delete_expired_challenges,
@@ -211,7 +211,7 @@ class App:
             if method == "GET" and path == "/api/health":
                 return json_response({"ok": True})
             if method == "GET" and path == "/api/providers":
-                return json_response({"providers": available_providers()})
+                return json_response({"providers": providers_for(user.role)})
             if method == "GET" and path == "/api/consents":
                 return self.list_consents(user)
             if method == "POST" and path == "/api/consents":
@@ -288,13 +288,19 @@ class App:
 
         target_language = str(form.get("targetLanguage") or DEFAULT_TARGET_LANGUAGE)
         output_format = str(form.get("outputFormat") or ext or "txt")
-        ai_provider = str(form.get("aiProvider") or "demo")
+        ai_provider = str(form.get("aiProvider") or "")
         # 기본은 무료 자동 인식: 글자가 든 PDF에는 영향이 없고 스캔 페이지만 읽는다
         ocr_engine = str(form.get("ocrEngine") or "tesseract")
         if ocr_engine not in {"none", "tesseract", "claude_vision"}:
             ocr_engine = "tesseract"
         user = scope.get("user")
         user_id = user.id if user else None
+
+        # ── 번역 엔진 확인 (개발용 엔진은 관리자만) ──────────────────────
+        if not ai_provider:
+            return json_response({"error": "번역 엔진을 선택하세요"}, 400)
+        if not can_use_provider(ai_provider, user.role if user else ""):
+            return json_response({"error": "사용할 수 없는 번역 엔진입니다"}, 400)
 
         # ── 외부 회사 전송 동의 확인 (파일을 저장하기 전) ─────────────────
         missing = missing_consents(user_id, ai_provider, ext, ocr_engine)

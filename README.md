@@ -33,7 +33,7 @@
 - 번역 이력 관리
 - PyMuPDF 설치 시 PDF text span 추출 및 layout-preserving PDF overlay export 경로
 
-화면의 AI 선택기는 서버에서 사용 가능한 provider만 보여줍니다. OpenAI, Gemini, Anthropic은 API key가 등록되어 있을 때 선택 가능하고, Ollama는 로컬 서버가 응답할 때 선택 가능합니다. 기본 번역 provider는 로컬 개발용 `demo`입니다.
+화면의 AI 선택기는 서버에서 사용 가능한 provider만 보여줍니다. OpenAI, Gemini, Anthropic은 API key가 등록되어 있을 때 선택 가능하고, Ollama는 로컬 서버가 응답할 때 선택 가능합니다. 실제로 번역하지 않는 개발용 `demo`는 관리자에게만 보이고, 일반 사용자가 직접 요청해도 서버가 거절합니다. 그래서 일반 사용자가 쓰려면 다른 provider가 하나 이상 설정되어 있어야 합니다.
 
 AI provider 설정은 프로젝트 내부 파일에서 관리합니다.
 

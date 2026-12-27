@@ -224,6 +224,11 @@ uploadForm.addEventListener("submit", async (event) => {
     return;
   }
 
+  if (!aiProviderSelect.value) {
+    setStatus("선택된 번역 엔진이 없습니다. 새로고침해도 같으면 관리자에게 문의하세요.", true);
+    return;
+  }
+
   // 외부 회사로 보내는 엔진이면 업로드 전에 동의를 받는다 (서버에서도 다시 확인)
   try {
     if (!(await ensureConsent(aiProviderSelect.value, file.name, ocrEngine.value))) {
@@ -564,10 +569,15 @@ async function loadProviders() {
     }
     const preferred = payload.providers.find((p) => p.id !== "demo") || payload.providers[0];
     if (preferred) aiProviderSelect.value = preferred.id;
+    else showNoProvider("사용할 수 있는 번역 엔진이 없습니다. 관리자에게 문의하세요.");
   } catch (error) {
-    aiProviderSelect.innerHTML = '<option value="demo">Demo</option>';
-    setStatus(error.message, true);
+    showNoProvider(error.message);
   }
+}
+
+function showNoProvider(message) {
+  aiProviderSelect.innerHTML = '<option value="">사용할 수 있는 엔진 없음</option>';
+  setStatus(message, true);
 }
 
 // ── 미리보기 로드 ─────────────────────────────────────────────────────

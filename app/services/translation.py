@@ -743,6 +743,18 @@ def available_providers() -> List[Dict[str, object]]:
     return [p for p in provider_catalog() if p["available"]]
 
 
+# 실제로 번역하지 않는 개발용 엔진. 관리자에게만 보이고 관리자만 쓸 수 있다.
+DEV_PROVIDERS = {"demo"}
+
+
+def can_use_provider(provider_name: str, role: str) -> bool:
+    return role == "admin" or provider_name not in DEV_PROVIDERS
+
+
+def providers_for(role: str) -> List[Dict[str, object]]:
+    return [p for p in available_providers() if can_use_provider(str(p["id"]), role)]
+
+
 def is_provider_available(provider_name: str) -> bool:
     return any(p["id"] == provider_name and p["available"] for p in provider_catalog())
 
