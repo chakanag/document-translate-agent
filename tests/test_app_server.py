@@ -139,10 +139,10 @@ class AppServerTests(unittest.TestCase):
             self.assertEqual(sent, ["lifespan.startup.complete", "lifespan.shutdown.complete"])
         asyncio.run(run())
 
-    def add_user(self, username: str, active: bool = True) -> User:
+    def add_user(self, username: str, active: bool = True, role: str = "user") -> User:
         now = storage.utc_now()
         user = storage.create_user(User(
-            id=str(uuid.uuid4()), username=username, role="user", isActive=active, createdAt=now, updatedAt=now,
+            id=str(uuid.uuid4()), username=username, role=role, isActive=active, createdAt=now, updatedAt=now,
         ))
         storage.create_session(Session(f"session-{username}", user.id, now, FUTURE))
         return user
@@ -268,11 +268,12 @@ class AppServerTests(unittest.TestCase):
         self.assertLess(waited, 1)
 
     def test_upload_ends_with_a_document_without_passing_through_verified(self) -> None:
-        self.add_user("alice")
+        self.add_user("alice", role="admin")  # Demo 엔진은 관리자만 쓸 수 있다
         seen = []
         original = pipeline.update_job
         self.patch(pipeline, "update_job", lambda job_id, **c: (seen.append(c.get("status")), original(job_id, **c))[1])
-        body = (b'--X\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nHello\r\n--X--\r\n')
+        body = (b'--X\r\nContent-Disposition: form-data; name="aiProvider"\r\n\r\ndemo\r\n'
+                b'--X\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nHello\r\n--X--\r\n')
         status, _, data = self.request("POST", "/api/documents", session="session-alice", body=body,
                                        content_type="multipart/form-data; boundary=X")
         self.assertEqual(status, 202)

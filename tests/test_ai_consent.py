@@ -83,7 +83,8 @@ class AiConsentTests(TempStorageTestCase):
         self.assertEqual(self.upload("openai", ocr="claude_vision")[0], 202)
 
     def test_engines_that_stay_on_the_server_need_no_consent(self) -> None:
-        self.assertEqual(self.upload("demo")[0], 202)
+        self.add_user("boss", role="admin")
+        self.assertEqual(self.upload("demo", username="boss")[0], 202)
         self.assertEqual(self.upload("ollama")[0], 202)
 
     def test_every_external_engine_has_a_recipient(self) -> None:
