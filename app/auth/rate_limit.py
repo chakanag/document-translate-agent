@@ -11,6 +11,7 @@ _windows: Dict[str, Deque[float]] = defaultdict(deque)
 LIMITS = {
     "register": (5,  60),   # IP당 분당 5회
     "login":    (10, 60),   # IP당 분당 10회
+    "review":   (5,  60),   # IP당 분당 5회 (심사용 코드 확인)
     "upload":   (10, 60),   # IP당 분당 10회 (문서 업로드)
     "export":   (20, 60),   # IP당 분당 20회 (내보내기)
     "api":      (120, 60),  # IP당 분당 120회 (일반 API fallback)

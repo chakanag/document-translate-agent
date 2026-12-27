@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote
 from app import app_links
 from app.admin.routes import AdminRouter
 from app.ai_consent import RECIPIENTS, agreed_ids, missing_consents
-from app.auth import rate_limit
+from app.auth import rate_limit, review
 from app.auth.routes import AuthRouter, _parse_cookie
 from app.config import BASE_DIR, DEFAULT_TARGET_LANGUAGE, MAX_UPLOAD_BYTES, ensure_storage_dirs
 
@@ -123,6 +123,10 @@ class App:
             message = await receive()
             if message["type"] == "lifespan.startup":
                 app_links.log_problems()
+                try:
+                    review.on_startup()
+                except Exception:
+                    logger.exception("심사용 로그인 준비 실패")
                 try:
                     recovered = recover_interrupted_jobs()
                     if recovered:

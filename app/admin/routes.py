@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from app.auth import review
 from app.config import STORAGE_DIR
 from app.storage import delete_job, delete_user, get_stats, get_user_by_id, list_jobs, list_users, update_user, utc_now
 
@@ -62,6 +63,8 @@ class AdminRouter:
                 admin_count = sum(1 for u in _lu() if u.role == "admin")
                 if admin_count <= 1:
                     return _json({"error": "마지막 admin은 역할을 변경할 수 없습니다"}, 400)
+            if role == "admin" and review.is_review_user(target):
+                return _json({"error": "심사용 계정은 관리자로 지정할 수 없습니다"}, 400)
             changes["role"] = role
         if "isActive" in data:
             changes["is_active"] = 1 if data["isActive"] else 0
