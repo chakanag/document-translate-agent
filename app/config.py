@@ -24,6 +24,11 @@ RP_ORIGIN = os.environ.get("RP_ORIGIN", "http://localhost:8010")  # 쉼표로 �
 APPLE_APP_IDS = os.environ.get("APPLE_APP_IDS", "")                # TeamID.번들ID
 ANDROID_PACKAGE_NAME = os.environ.get("ANDROID_PACKAGE_NAME", "")
 ANDROID_CERT_SHA256 = os.environ.get("ANDROID_CERT_SHA256", "")    # 서명 인증서 SHA-256 지문
+
+# 앱 스토어 심사용 로그인 — 코드가 비어 있으면 꺼져 있다 (app/auth/review.py)
+REVIEW_USERNAME = os.environ.get("REVIEW_USERNAME", "").strip() or "app-review"
+REVIEW_CODE = os.environ.get("REVIEW_CODE", "").strip()
+
 SESSION_DURATION_DAYS = 30
 CHALLENGE_TTL_SECONDS = 300  # 5분
 

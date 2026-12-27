@@ -78,9 +78,14 @@
           <label for="loginUsername">사용자 이름</label>
           <input id="loginUsername" type="text" placeholder="username" autocomplete="username" required />
         </div>
+        <!-- 심사용 계정일 때만 보인다 -->
+        <div class="field" id="reviewCodeField" hidden>
+          <label for="reviewCode">심사용 코드 (Review code)</label>
+          <input id="reviewCode" type="password" autocomplete="off" />
+        </div>
         <p class="auth-msg" id="loginMsg"></p>
         <button class="auth-btn" type="submit" id="loginBtn">
-          <span class="passkey-icon">🔑</span> 패스키로 로그인
+          <span class="passkey-icon">🔑</span> <span id="loginBtnText">패스키로 로그인</span>
         </button>
       </form>
 

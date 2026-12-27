@@ -111,6 +111,18 @@ PDF에서 원본 이미지, 차트, 테이블 선, 배경을 유지하고 텍스
 
 로그인한 사용자는 `POST /api/auth/passkeys/begin`, `/api/auth/passkeys/complete`로 새 기기의 패스키를 추가합니다.
 
+## 앱 스토어 심사용 로그인
+
+심사 담당자는 패스키를 받을 수 없으므로 `deploy/.env`에 `REVIEW_CODE`(20자 이상)를 넣으면 심사용 계정 하나만 사용자 이름과 코드로 로그인합니다. 비워 두면 꺼져 있고, 다른 계정은 언제나 패스키로만 로그인합니다.
+
+- 계정은 처음 로그인할 때 일반 사용자로 만들어집니다. 관리자로 지정하거나 패스키를 추가할 수 없습니다.
+- 심사 담당자가 탈퇴를 시험해 계정을 지워도 같은 코드로 다시 로그인하면 새로 만들어집니다.
+- 이 계정으로 번역해도 외부 AI 비용은 똑같이 듭니다. 애플과 구글 심사 담당자가 같은 계정을 쓰므로 서로 올린 문서가 보입니다.
+- 끄거나 코드를 바꾸려면 값을 고치고 `docker compose up -d app`을 실행합니다. 앱이 다시 시작되면 심사용 계정의 로그인은 모두 끝납니다.
+- 앱에서는 `POST /api/auth/login/begin`이 `codeRequired`를 돌려주면 코드를 받아 `POST /api/auth/review/login`에 `username`, `code`를 보냅니다. 탈퇴는 `delete/begin`과 `review/delete`가 같은 방식입니다.
+
+심사 메모에 넣을 영어 안내는 [docs/app-review-notes.md](docs/app-review-notes.md)에 있습니다.
+
 ## 작업 상태
 
 번역이 끝나면 문서를 자동으로 만들고 `completed`가 됩니다. 문서 생성만 실패하면 번역을 유지한 채 `verified`로 돌아가고 `errorMessage`에 이유가 남으므로 `POST /api/jobs/{id}/export`로 다시 만들 수 있습니다.

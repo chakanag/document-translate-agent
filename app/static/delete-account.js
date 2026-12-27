@@ -2,6 +2,8 @@ const form = document.getElementById("deleteForm");
 const usernameInput = document.getElementById("username");
 const deleteBtn = document.getElementById("deleteBtn");
 const msg = document.getElementById("msg");
+const reviewCodeField = document.getElementById("reviewCodeField");
+const reviewCode = document.getElementById("reviewCode");
 
 function setMsg(text, isError = false) {
   msg.textContent = text;
@@ -15,7 +17,7 @@ async function post(path, data) {
     body: JSON.stringify(data),
   });
   const body = await res.json();
-  if (!res.ok) throw new Error(body.error || "계정을 삭제하지 못했습니다");
+  if (!res.ok) throw Object.assign(new Error(body.error || "계정을 삭제하지 못했습니다"), { codeRequired: body.codeRequired });
   return body;
 }
 
@@ -25,19 +27,42 @@ fetch("/api/auth/me")
   .then((data) => { if (data && !usernameInput.value) usernameInput.value = data.user.username; })
   .catch(() => {});
 
+// 심사용 계정은 패스키 대신 코드로 확인한다. 서버가 codeRequired로 알려 줄 때만 칸을 보여 준다.
+function showReviewCode(show) {
+  reviewCodeField.hidden = !show;
+  reviewCode.value = "";
+  deleteBtn.textContent = show ? "계정 삭제 (Delete account)" : "패스키로 확인하고 계정 삭제";
+}
+
+usernameInput.addEventListener("input", () => {
+  if (!reviewCodeField.hidden) showReviewCode(false);
+});
+
+function showDeleted() {
+  form.hidden = true;
+  form.insertAdjacentElement("afterend", msg);
+  setMsg("계정과 올린 문서를 모두 삭제했습니다.");
+  document.getElementById("back").href = "/static/auth.html";
+}
+
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const username = usernameInput.value.trim();
-  if (!window.PublicKeyCredential) {
-    setMsg("이 브라우저는 패스키를 지원하지 않습니다. 최신 Chrome이나 Safari에서 열어 주세요.", true);
-    return;
-  }
-  if (!confirm(`'${username}' 계정과 올린 문서를 모두 삭제할까요? 되돌릴 수 없습니다.`)) return;
+  // 코드 칸이 보이면 이미 한 번 확인한 뒤다.
+  if (reviewCodeField.hidden && !confirm(`'${username}' 계정과 올린 문서를 모두 삭제할까요? 되돌릴 수 없습니다.`)) return;
 
   deleteBtn.disabled = true;
-  setMsg("패스키로 본인을 확인해 주세요.");
+  setMsg(reviewCodeField.hidden ? "패스키로 본인을 확인해 주세요." : "");
   try {
+    if (!reviewCodeField.hidden) {
+      await post("/api/auth/review/delete", { username, code: reviewCode.value });
+      showDeleted();
+      return;
+    }
     const options = await post("/api/auth/delete/begin", { username });
+    if (!window.PublicKeyCredential) {
+      throw new Error("이 브라우저는 패스키를 지원하지 않습니다. 최신 Chrome이나 Safari에서 열어 주세요.");
+    }
     const assertion = await navigator.credentials.get({
       publicKey: {
         ...options,
@@ -60,11 +85,15 @@ form.addEventListener("submit", async (e) => {
         },
       },
     });
-    form.hidden = true;
-    form.insertAdjacentElement("afterend", msg);
-    setMsg("계정과 올린 문서를 모두 삭제했습니다.");
-    document.getElementById("back").href = "/static/auth.html";
+    showDeleted();
   } catch (err) {
+    if (err.codeRequired) {
+      showReviewCode(true);
+      setMsg(err.message);
+      deleteBtn.disabled = false;
+      reviewCode.focus();
+      return;
+    }
     setMsg(err.name === "NotAllowedError" ? "패스키 확인이 취소되었습니다. 삭제된 것은 없습니다." : err.message, true);
     deleteBtn.disabled = false;
   }

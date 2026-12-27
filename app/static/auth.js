@@ -103,14 +103,44 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
 });
 
 // ── 로그인 ───────────────────────────────────────────────────────────
+// 심사용 계정은 서버가 codeRequired로 알려 주고, 그때만 코드 칸을 보여 준다.
+const reviewCodeField = document.getElementById("reviewCodeField");
+const reviewCode = document.getElementById("reviewCode");
+
+function showReviewCode(show) {
+  reviewCodeField.hidden = !show;
+  reviewCode.value = "";
+  document.getElementById("loginBtnText").textContent = show ? "로그인 (Sign in)" : "패스키로 로그인";
+}
+
+document.getElementById("loginUsername").addEventListener("input", () => {
+  if (!reviewCodeField.hidden) showReviewCode(false);
+});
+
+async function reviewLogin(username) {
+  const res = await fetch("/api/auth/review/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, code: reviewCode.value }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "로그인 실패");
+}
+
 document.getElementById("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const username = document.getElementById("loginUsername").value.trim();
 
-  setMsg("loginMsg", "패스키 인증을 시작합니다...");
+  setMsg("loginMsg", reviewCodeField.hidden ? "패스키 인증을 시작합니다..." : "");
   setLoading("loginBtn", true);
 
   try {
+    if (!reviewCodeField.hidden) {
+      await reviewLogin(username);
+      location.href = "/";
+      return;
+    }
+
     // 1. 인증 옵션 요청
     const beginRes = await fetch("/api/auth/login/begin", {
       method: "POST",
@@ -123,6 +153,13 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
         setMsg("loginMsg",
           "⏳ 아직 관리자 승인 대기 중입니다.<br>승인 후 다시 시도해 주세요.", true);
         setLoading("loginBtn", false);
+        return;
+      }
+      if (beginData.codeRequired) {
+        showReviewCode(true);
+        setMsg("loginMsg", beginData.error);
+        setLoading("loginBtn", false);
+        reviewCode.focus();
         return;
       }
       throw new Error(beginData.error || "로그인 시작 실패");

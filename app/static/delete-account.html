@@ -56,6 +56,10 @@
         <label>사용자 이름
           <input id="username" type="text" autocomplete="username" required minlength="2" maxlength="32" />
         </label>
+        <!-- 심사용 계정일 때만 보인다 -->
+        <label id="reviewCodeField" hidden>심사용 코드 (Review code)
+          <input id="reviewCode" type="password" autocomplete="off" />
+        </label>
         <button class="delete-btn" id="deleteBtn" type="submit">패스키로 확인하고 계정 삭제</button>
         <p class="msg" id="msg" role="status"></p>
       </form>

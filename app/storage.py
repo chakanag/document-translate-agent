@@ -473,6 +473,11 @@ def delete_session(session_id: str) -> None:
         con.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 
 
+def delete_user_sessions(user_id: str) -> None:
+    with connect() as con:
+        con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+
 def delete_expired_sessions() -> None:
     with connect() as con:
         con.execute("DELETE FROM sessions WHERE expires_at < ?", (utc_now(),))

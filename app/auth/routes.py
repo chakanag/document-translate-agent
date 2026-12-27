@@ -7,7 +7,8 @@ from typing import Any, Dict, Optional, Tuple
 import webauthn
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 
-from app.auth import rate_limit
+from app import config
+from app.auth import rate_limit, review
 from app.auth.webauthn_helpers import (
     generate_authentication_options,
     generate_registration_options,
@@ -104,6 +105,10 @@ class AuthRouter:
                 return self.login_begin(scope, body)
             if method == "POST" and path == "/api/auth/login/complete":
                 return self.login_complete(scope, body)
+            if method == "POST" and path == "/api/auth/review/login":
+                return self.review_login(scope, body)
+            if method == "POST" and path == "/api/auth/review/delete":
+                return self.review_delete(scope, body)
             if method == "POST" and path == "/api/auth/passkeys/begin":
                 return self.add_passkey_begin(scope)
             if method == "POST" and path == "/api/auth/passkeys/complete":
@@ -131,7 +136,7 @@ class AuthRouter:
         if err:
             return _json({"error": err}, 400)
 
-        if get_user_by_username(username):
+        if username == config.REVIEW_USERNAME or get_user_by_username(username):
             return _json({"error": "이미 사용 중인 username입니다"}, 409)
 
         user_id = str(uuid.uuid4())
@@ -235,6 +240,9 @@ class AuthRouter:
         if err:
             return _json({"error": err}, 400)
 
+        if review.applies_to(username):
+            return _review_code_required()
+
         user = get_user_by_username(username)
         if not user:
             # 타이밍 공격 방지: 존재하지 않아도 동일 오류
@@ -306,11 +314,35 @@ class AuthRouter:
         user, error = self._verify_passkey(body, "authentication", require_active=True)
         if error:
             return error
+        return _logged_in(scope, user)
 
-        session = _issue_session(user.id)
-        status, headers, payload = _json({"user": user.to_dict()})
-        headers["Set-Cookie"] = _session_cookie(session.id, secure=_is_https(scope))
-        return status, headers, payload
+    # ── 앱 스토어 심사용 로그인 ───────────────────────────────────────
+    # login/begin과 delete/begin이 codeRequired를 돌려주면 화면이 코드를 받아 여기로 보낸다.
+
+    def _check_review_code(self, scope: Dict[str, Any], body: bytes):
+        if not rate_limit.check(_get_ip(scope), "review"):
+            return _json({"error": "요청이 너무 많습니다. 잠시 후 다시 시도하세요."}, 429)
+        data = json.loads(body or b"{}")
+        if not review.verify(data.get("username"), data.get("code")):
+            return _json({"error": "사용자 이름 또는 코드가 올바르지 않습니다 (Wrong user name or code)"}, 401)
+        return None
+
+    def review_login(self, scope: Dict[str, Any], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+        error = self._check_review_code(scope, body)
+        if error:
+            return error
+        user = review.get_or_create_user()
+        if not user.isActive:
+            return _json({"error": "사용이 중지된 계정입니다 (This account is disabled)"}, 403)
+        return _logged_in(scope, user)
+
+    def review_delete(self, scope: Dict[str, Any], body: bytes) -> Tuple[int, Dict[str, str], bytes]:
+        error = self._check_review_code(scope, body)
+        if error:
+            return error
+        if not delete_user(review.REVIEW_USER_ID):
+            return _json({"error": "이미 삭제된 계정입니다 (Already deleted)"}, 404)
+        return _account_deleted()
 
     # ── 패스키 추가 ───────────────────────────────────────────────────
     # 로그인한 사용자가 새 기기의 패스키를 자기 계정에 더한다.
@@ -319,6 +351,8 @@ class AuthRouter:
         user = scope.get("user")
         if not user or not user.isActive:
             return _json({"error": "Unauthorized"}, 401)
+        if review.is_review_user(user):
+            return _review_passkey_refused()
         if not rate_limit.check(_get_ip(scope), "register"):
             return _json({"error": "요청이 너무 많습니다. 잠시 후 다시 시도하세요."}, 429)
 
@@ -337,6 +371,8 @@ class AuthRouter:
         user = scope.get("user")
         if not user or not user.isActive:
             return _json({"error": "Unauthorized"}, 401)
+        if review.is_review_user(user):
+            return _review_passkey_refused()
 
         data = json.loads(body or b"{}")
         credential = data.get("credential")
@@ -383,6 +419,9 @@ class AuthRouter:
         if err:
             return _json({"error": err}, 400)
 
+        if review.applies_to(username):
+            return _review_code_required()
+
         user = get_user_by_username(username)
         creds = get_credentials_by_user(user.id) if user else []
         if not creds:
@@ -408,9 +447,7 @@ class AuthRouter:
             return _json({"error": "마지막 관리자 계정은 탈퇴할 수 없습니다. 먼저 다른 사용자를 관리자로 지정하세요."}, 409)
 
         delete_user(user.id)
-        status, headers, payload = _json({"deleted": True})
-        headers["Set-Cookie"] = _clear_cookie()
-        return status, headers, payload
+        return _account_deleted()
 
     def logout(self, scope: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
         headers_raw = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
@@ -437,6 +474,28 @@ def _issue_session(user_id: str) -> Session:
         expiresAt=_utc_after_days(SESSION_DURATION_DAYS),
     )
     return create_session(session)
+
+
+def _logged_in(scope: Dict[str, Any], user: User) -> Tuple[int, Dict[str, str], bytes]:
+    session = _issue_session(user.id)
+    status, headers, payload = _json({"user": user.to_dict()})
+    headers["Set-Cookie"] = _session_cookie(session.id, secure=_is_https(scope))
+    return status, headers, payload
+
+
+def _account_deleted() -> Tuple[int, Dict[str, str], bytes]:
+    status, headers, payload = _json({"deleted": True})
+    headers["Set-Cookie"] = _clear_cookie()
+    return status, headers, payload
+
+
+def _review_code_required() -> Tuple[int, Dict[str, str], bytes]:
+    return _json({"error": "심사용 코드를 입력하세요 (Enter the review code)", "codeRequired": True}, 403)
+
+
+def _review_passkey_refused() -> Tuple[int, Dict[str, str], bytes]:
+    # 심사가 끝난 뒤에도 남는 로그인 수단을 만들지 않는다.
+    return _json({"error": "심사용 계정에는 패스키를 추가할 수 없습니다"}, 403)
 
 
 def _is_https(scope: Dict[str, Any]) -> bool:
